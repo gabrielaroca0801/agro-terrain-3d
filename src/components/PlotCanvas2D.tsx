@@ -1307,7 +1307,7 @@ export function PlotCanvas2D({
       </svg>
 
       {/* HUD superior izquierdo: Resumen en vivo + Alerta de solapamiento de copas */}
-      <div className="pointer-events-none absolute top-3 left-3 flex flex-col items-start gap-2">
+      <div className="pointer-events-none absolute top-3 right-28 left-3 flex flex-col items-start gap-2">
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/90 bg-white/94 px-3 py-2 shadow-xs backdrop-blur-xs">
           <div>
             <p className="text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
@@ -1478,72 +1478,72 @@ export function PlotCanvas2D({
         </div>
       )}
 
-      {/* HUD inferior izquierdo: Escala gráfica + Coordenadas del cursor */}
-      <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200/90 bg-white/92 px-3 py-2 shadow-xs backdrop-blur-xs">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between text-[10px] font-medium text-slate-500">
-            <span className="font-mono-tabular">0</span>
-            <span className="font-mono-tabular font-semibold text-slate-700">
-              {scaleBarMeters} m
-            </span>
+      {/* Barra inferior: Escala gráfica + Zoom sin solapamiento en vista dividida */}
+      <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex items-end justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-slate-200/90 bg-white/92 px-2.5 py-1.5 shadow-xs backdrop-blur-xs">
+          <div className="flex shrink-0 flex-col gap-1">
+            <div className="flex items-center justify-between text-[10px] font-medium text-slate-500">
+              <span className="font-mono-tabular">0</span>
+              <span className="font-mono-tabular font-semibold text-slate-700">
+                {scaleBarMeters} m
+              </span>
+            </div>
+            <div
+              style={{ width: `${Math.round(scaleBarPx)}px` }}
+              className="flex h-2 overflow-hidden rounded-xs border border-slate-700"
+            >
+              <div className="h-full w-1/2 bg-slate-800" />
+              <div className="h-full w-1/2 bg-white" />
+            </div>
           </div>
-          <div
-            style={{ width: `${Math.round(scaleBarPx)}px` }}
-            className="flex h-2 overflow-hidden rounded-xs border border-slate-700"
+
+          <div className="hidden h-6 w-px shrink-0 bg-slate-200 sm:block" />
+
+          <div className="font-mono-tabular hidden truncate text-[11px] text-slate-600 sm:block">
+            {hoverWorld ? (
+              <>
+                <span className="text-slate-400">Cursor:</span> X {hoverWorld.x.toFixed(2)}m · Y{' '}
+                {hoverWorld.y.toFixed(2)}m
+              </>
+            ) : (
+              <span className="text-slate-400">Arrastra plantas o vértices</span>
+            )}
+          </div>
+        </div>
+
+        {/* Controles de Zoom y Ajuste de vista */}
+        <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur-xs">
+          <button
+            type="button"
+            onClick={() =>
+              setCamera((prev) => ({ ...prev, pxPerMeter: Math.min(110, prev.pxPerMeter * 1.2) }))
+            }
+            title="Acercar"
+            className="rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
           >
-            <div className="h-full w-1/2 bg-slate-800" />
-            <div className="h-full w-1/2 bg-white" />
-          </div>
+            <Plus className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setCamera((prev) => ({ ...prev, pxPerMeter: Math.max(8, prev.pxPerMeter / 1.2) }))
+            }
+            title="Alejar"
+            className="rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+          >
+            <Minus className="h-4 w-4" />
+          </button>
+          <div className="h-4 w-px bg-slate-200" />
+          <button
+            type="button"
+            onClick={() => fitToView()}
+            title="Ajustar plano a la vista"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            <span>Centrar</span>
+          </button>
         </div>
-
-        <div className="h-6 w-px bg-slate-200" />
-
-        <div className="font-mono-tabular text-[11px] text-slate-600">
-          {hoverWorld ? (
-            <>
-              <span className="text-slate-400">Cursor:</span> X {hoverWorld.x.toFixed(2)} m · Y{' '}
-              {hoverWorld.y.toFixed(2)} m
-            </>
-          ) : (
-            <span className="text-slate-400">
-              Clic/arrastra plantas (cm) o vértices · Doble clic desactiva planta
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Controles de Zoom y Ajuste de vista */}
-      <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur-xs">
-        <button
-          type="button"
-          onClick={() =>
-            setCamera((prev) => ({ ...prev, pxPerMeter: Math.min(110, prev.pxPerMeter * 1.2) }))
-          }
-          title="Acercar"
-          className="rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-        >
-          <Plus className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() =>
-            setCamera((prev) => ({ ...prev, pxPerMeter: Math.max(8, prev.pxPerMeter / 1.2) }))
-          }
-          title="Alejar"
-          className="rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-        >
-          <Minus className="h-4 w-4" />
-        </button>
-        <div className="h-4 w-px bg-slate-200" />
-        <button
-          type="button"
-          onClick={() => fitToView()}
-          title="Ajustar plano a la vista"
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-          <span>Centrar</span>
-        </button>
       </div>
     </div>
   );

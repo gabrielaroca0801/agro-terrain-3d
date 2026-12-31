@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Html, OrbitControls } from '@react-three/drei';
+import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   AlertTriangle,
@@ -135,6 +135,52 @@ function PlotTerrainMesh({
 }
 
 /**
+ * Etiqueta WebGL nativa en sprite (evita portales DOM secundarios en React 19).
+ */
+function PostLabelSprite({
+  text,
+  bgColor,
+  position,
+}: {
+  text: string;
+  bgColor: string;
+  position: [number, number, number];
+}) {
+  const texture = useMemo(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = bgColor;
+      ctx.beginPath();
+      ctx.roundRect(8, 8, 240, 48, 14);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 26px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, 128, 33);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }, [bgColor, text]);
+
+  useEffect(() => {
+    return () => {
+      texture.dispose();
+    };
+  }, [texture]);
+
+  return (
+    <sprite position={position} scale={[1.8, 0.45, 1]}>
+      <spriteMaterial map={texture} transparent depthTest={false} />
+    </sprite>
+  );
+}
+
+/**
  * Poste estructural con profundidad de enterrado real y alerta visual si está sobrecargado.
  */
 function PostMesh({
@@ -207,21 +253,19 @@ function PostMesh({
         </mesh>
       )}
 
-      {/* Etiqueta flotante para esquineros, seleccionados o postes críticos */}
-      {(showLabels && (post.role === 'corner' || post.status === 'critical' || isSelected)) && (
-        <Html position={[0, topCapY + 0.28, 0]} center distanceFactor={18}>
-          <div
-            className={`pointer-events-none whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] font-bold shadow-xs ${
-              post.status === 'critical'
-                ? 'bg-red-600 text-white'
-                : isSelected
-                  ? 'bg-amber-600 text-white'
-                  : 'bg-slate-900/80 text-white'
-            }`}
-          >
-            {post.id} · {post.loadKg.toFixed(0)}kg
-          </div>
-        </Html>
+      {/* Etiqueta WebGL para esquineros, seleccionados o postes críticos */}
+      {showLabels && (post.role === 'corner' || post.status === 'critical' || isSelected) && (
+        <PostLabelSprite
+          text={`${post.id} · ${post.loadKg.toFixed(0)}kg`}
+          bgColor={
+            post.status === 'critical'
+              ? '#dc2626'
+              : isSelected
+                ? '#d97706'
+                : 'rgba(15, 23, 42, 0.85)'
+          }
+          position={[0, topCapY + 0.36, 0]}
+        />
       )}
     </group>
   );

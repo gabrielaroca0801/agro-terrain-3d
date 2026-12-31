@@ -1,6 +1,7 @@
 import {
   Box,
   CircleDot,
+  ClipboardList,
   Columns2,
   Compass,
   Construction,
@@ -13,7 +14,7 @@ import {
 import { SOTARA_PLOT_METADATA } from '../geo';
 
 export type SnapStepM = 0 | 0.1 | 0.5 | 1;
-export type ViewMode = '2d' | 'split' | '3d';
+export type ViewMode = '2d' | 'split' | '3d' | 'staking';
 
 interface HeaderBarProps {
   viewMode: ViewMode;
@@ -52,8 +53,10 @@ export function HeaderBar({
   onResetAll,
   onExportJson,
 }: HeaderBarProps) {
+  const show2dToggles = viewMode === '2d' || viewMode === 'split';
+
   return (
-    <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2 shadow-2xs">
+    <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2 shadow-2xs print:hidden">
       {/* Identidad del proyecto */}
       <div className="flex items-center gap-2.5">
         <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-700 text-white shadow-xs">
@@ -64,8 +67,8 @@ export function HeaderBar({
             <h1 className="text-sm font-bold tracking-tight text-slate-900 sm:text-base">
               Agro Terrain 3D
             </h1>
-            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
-              Paso 3 · Emparrado 2D/3D
+            <span className="hidden rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200 sm:inline">
+              Sotará · Emparrado 2D/3D
             </span>
           </div>
           <p className="text-xs text-slate-500">
@@ -74,13 +77,14 @@ export function HeaderBar({
         </div>
       </div>
 
-      {/* Selector de vista 2D / Lado a Lado / 3D */}
-      <div className="flex items-center rounded-xl bg-slate-100 p-1 ring-1 ring-slate-200/80">
+      {/* Selector de vista: Plano 2D | 2D + 3D | Vista 3D | Replanteo y Materiales */}
+      <div className="flex flex-wrap items-center rounded-xl bg-slate-100 p-1 ring-1 ring-slate-200/80">
         {(
           [
             { id: '2d', label: 'Plano 2D', icon: Map },
             { id: 'split', label: '2D + 3D', icon: Columns2 },
             { id: '3d', label: 'Vista 3D', icon: Box },
+            { id: 'staking', label: 'Replanteo y Materiales', icon: ClipboardList },
           ] as const
         ).map(({ id, label, icon: Icon }) => {
           const active = viewMode === id;
@@ -104,34 +108,34 @@ export function HeaderBar({
 
       {/* Capas del lienzo y acciones */}
       <div className="flex flex-wrap items-center gap-1.5">
-        {viewMode !== '3d' && (
+        {show2dToggles && (
           <>
             <button
               type="button"
               onClick={onToggleStructure}
               title="Mostrar/ocultar postes, tensores y cables en 2D"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
                 showStructure
                   ? 'border-amber-300 bg-amber-50 text-amber-950'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
             >
               <Construction className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Estructura</span>
+              <span className="hidden 2xl:inline">Estructura</span>
             </button>
 
             <button
               type="button"
               onClick={onTogglePlants}
               title="Mostrar/ocultar plantas numeradas en 2D"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
                 showPlants
                   ? 'border-green-300 bg-green-50 text-green-800'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
             >
               <Sprout className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Plantas</span>
+              <span className="hidden 2xl:inline">Plantas</span>
             </button>
 
             <button
@@ -139,14 +143,13 @@ export function HeaderBar({
               onClick={onToggleCanopies}
               disabled={!showPlants}
               title="Mostrar/ocultar radios de copa adulta en 2D"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-45 ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition disabled:opacity-45 ${
                 showPlants && showCanopies
                   ? 'border-green-300 bg-green-50 text-green-800'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
             >
               <CircleDot className="h-3.5 w-3.5" />
-              <span className="hidden 2xl:inline">Copas</span>
             </button>
 
             <button
@@ -182,11 +185,11 @@ export function HeaderBar({
         <button
           type="button"
           onClick={onExportJson}
-          title="Exportar lote, siembra y estructura en JSON"
+          title="Guardar toda la configuración en archivo JSON local"
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
         >
           <Download className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">Exportar</span>
+          <span className="hidden md:inline">JSON</span>
         </button>
 
         <button
