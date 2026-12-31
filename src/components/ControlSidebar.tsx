@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Construction,
   Crosshair,
   MapPin,
   Ruler,
@@ -18,9 +19,11 @@ import {
   type TriangulationInput,
 } from '../geo';
 import type { PlantNode, PlantingConfig, PlantingLayoutResult } from '../layout';
+import type { StructureConfig, TrellisStructureSummary } from '../structure';
 import { PlantLayoutPanel } from './PlantLayoutPanel';
+import { StructurePanel } from './StructurePanel';
 
-export type SidebarTab = 'layout' | 'terrain';
+export type SidebarTab = 'structure' | 'layout' | 'terrain';
 
 interface ControlSidebarProps {
   activeTab: SidebarTab;
@@ -48,6 +51,12 @@ interface ControlSidebarProps {
   onNudgePlant: (slotKey: string, dxM: number, dyM: number) => void;
   onResetPlantOverride: (slotKey: string) => void;
   onResetAllPlantOverrides: () => void;
+  // Estructura (Paso 3)
+  structureConfig: StructureConfig;
+  structure: TrellisStructureSummary;
+  selectedPostId: string | null;
+  onSelectPost: (postId: string | null) => void;
+  onChangeStructureConfig: (patch: Partial<StructureConfig>) => void;
 }
 
 type CoordTab = 'local' | 'gps';
@@ -76,6 +85,11 @@ export function ControlSidebar({
   onNudgePlant,
   onResetPlantOverride,
   onResetAllPlantOverrides,
+  structureConfig,
+  structure,
+  selectedPostId,
+  onSelectPost,
+  onChangeStructureConfig,
 }: ControlSidebarProps) {
   const [coordTab, setCoordTab] = useState<CoordTab>('local');
   const [edgeDrafts, setEdgeDrafts] = useState<string[]>(() =>
@@ -121,14 +135,36 @@ export function ControlSidebar({
   };
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-slate-200 bg-white lg:w-[395px] xl:w-[420px]">
-      {/* Pestañas superiores: Siembra vs Terreno */}
-      <div className="border-b border-slate-200 bg-slate-50/80 p-2.5">
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-200/70 p-1">
+    <aside className="flex h-full w-full flex-col border-r border-slate-200 bg-white lg:w-[370px] xl:w-[395px]">
+      {/* Pestañas superiores: Estructura / Siembra / Terreno */}
+      <div className="border-b border-slate-200 bg-slate-50/80 p-2">
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1">
+          <button
+            type="button"
+            onClick={() => onChangeTab('structure')}
+            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11.5px] font-bold transition ${
+              activeTab === 'structure'
+                ? 'bg-white text-amber-950 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Construction className="h-3.5 w-3.5 text-amber-800" />
+            <span>Estructura</span>
+            <span
+              className={`font-mono-tabular rounded-full px-1.5 py-0.5 text-[9.5px] font-bold ${
+                structure.stats.hasCriticalAlerts
+                  ? 'bg-red-100 text-red-700'
+                  : 'bg-amber-100 text-amber-900'
+              }`}
+            >
+              {structure.stats.totalPosts}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => onChangeTab('layout')}
-            className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11.5px] font-bold transition ${
               activeTab === 'layout'
                 ? 'bg-white text-emerald-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -137,7 +173,7 @@ export function ControlSidebar({
             <Sprout className="h-3.5 w-3.5 text-emerald-700" />
             <span>Siembra</span>
             <span
-              className={`font-mono-tabular rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+              className={`font-mono-tabular rounded-full px-1.5 py-0.5 text-[9.5px] font-bold ${
                 plantingLayout.stats.hasOverlapAlert
                   ? 'bg-amber-100 text-amber-800'
                   : 'bg-emerald-100 text-emerald-800'
@@ -150,7 +186,7 @@ export function ControlSidebar({
           <button
             type="button"
             onClick={() => onChangeTab('terrain')}
-            className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11.5px] font-bold transition ${
               activeTab === 'terrain'
                 ? 'bg-white text-emerald-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -158,16 +194,24 @@ export function ControlSidebar({
           >
             <MapPin className="h-3.5 w-3.5 text-teal-700" />
             <span>Terreno</span>
-            <span className="font-mono-tabular rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-              {metrics.areaM2.toFixed(0)}m²
+            <span className="font-mono-tabular rounded-full bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-700">
+              {metrics.areaM2.toFixed(0)}
             </span>
           </button>
         </div>
       </div>
 
       {/* Contenido scrollable de la pestaña activa */}
-      <div className="flex-1 overflow-y-auto p-4">
-        {activeTab === 'layout' ? (
+      <div className="flex-1 overflow-y-auto p-3.5">
+        {activeTab === 'structure' ? (
+          <StructurePanel
+            config={structureConfig}
+            structure={structure}
+            selectedPostId={selectedPostId}
+            onSelectPost={onSelectPost}
+            onChangeConfig={onChangeStructureConfig}
+          />
+        ) : activeTab === 'layout' ? (
           <PlantLayoutPanel
             config={plantingConfig}
             layout={plantingLayout}

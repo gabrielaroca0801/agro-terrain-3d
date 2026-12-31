@@ -9,6 +9,7 @@ import {
   type PolygonMetrics,
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
+import type { TrellisStructureSummary } from '../structure';
 import type { SnapStepM } from './HeaderBar';
 
 interface PlotCanvas2DProps {
@@ -27,12 +28,17 @@ interface PlotCanvas2DProps {
   onTogglePlantActive: (slotKey: string) => void;
   onMovePlantTo: (slotKey: string, nextPos: Point2D) => void;
   onResetPlantOverride: (slotKey: string) => void;
+  // Capa estructural (Paso 3)
+  structure: TrellisStructureSummary;
+  selectedPostId: string | null;
+  onSelectPost: (postId: string | null) => void;
   // Capas y opciones
   showGrid: boolean;
   showDiagonals: boolean;
   showGpsReference: boolean;
   showPlants: boolean;
   showCanopies: boolean;
+  showStructure: boolean;
   snapStepM: SnapStepM;
 }
 
@@ -78,11 +84,15 @@ export function PlotCanvas2D({
   onTogglePlantActive,
   onMovePlantTo,
   onResetPlantOverride,
+  structure,
+  selectedPostId,
+  onSelectPost,
   showGrid,
   showDiagonals,
   showGpsReference,
   showPlants,
   showCanopies,
+  showStructure,
   snapStepM,
 }: PlotCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -859,6 +869,170 @@ export function PlotCanvas2D({
           </g>
         )}
 
+        {/* CAPA ESTRUCTURAL 2D (Paso 3): Malla secundaria, tensores, cables cal. 12 y postes numerados */}
+        {showStructure && !metrics.isSelfIntersecting && (
+          <g>
+            {/* Malla secundaria 60 cm (guía fina de techo) */}
+            <g className="pointer-events-none" opacity={0.28}>
+              {structure.secondaryWires.map((w) => {
+                const a = worldToScreen(w.from);
+                const b = worldToScreen(w.to);
+                return (
+                  <line
+                    key={w.id}
+                    x1={a.x}
+                    y1={a.y}
+                    x2={b.x}
+                    y2={b.y}
+                    stroke="#64748b"
+                    strokeWidth={0.65}
+                  />
+                );
+              })}
+            </g>
+
+            {/* Tensores / vientos diagonales saliendo hacia afuera */}
+            <g className="pointer-events-none">
+              {structure.anchors.map((anc) => {
+                const pPost = worldToScreen(anc.postPos);
+                const pAnc = worldToScreen(anc.anchorPos);
+                return (
+                  <g key={anc.id}>
+                    <line
+                      x1={pPost.x}
+                      y1={pPost.y}
+                      x2={pAnc.x}
+                      y2={pAnc.y}
+                      stroke="#475569"
+                      strokeWidth={1.3}
+                      strokeDasharray="3 2"
+                    />
+                    <rect
+                      x={pAnc.x - 3}
+                      y={pAnc.y - 3}
+                      width={6}
+                      height={6}
+                      rx={1}
+                      fill="#334155"
+                      stroke="#ffffff"
+                      strokeWidth={0.8}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+
+            {/* Alambres principales calibre 12 (resaltados en rojo si superan vano o carga crítica) */}
+            <g className="pointer-events-none">
+              {structure.primaryWires.map((sp) => {
+                const a = worldToScreen(sp.from);
+                const b = worldToScreen(sp.to);
+                const isCritical = sp.status === 'critical';
+                const isWarning = sp.status === 'warning';
+                const mx = (a.x + b.x) * 0.5;
+                const my = (a.y + b.y) * 0.5;
+                return (
+                  <g key={sp.id}>
+                    <line
+                      x1={a.x}
+                      y1={a.y}
+                      x2={b.x}
+                      y2={b.y}
+                      stroke={isCritical ? '#dc2626' : isWarning ? '#d97706' : '#475569'}
+                      strokeWidth={isCritical ? 3.2 : sp.kind === 'perimeter_cable' ? 1.8 : 1.5}
+                      strokeOpacity={isCritical ? 0.95 : 0.72}
+                    />
+                    {isCritical && camera.pxPerMeter >= 15 && (
+                      <g transform={`translate(${mx}, ${my - 9})`}>
+                        <rect
+                          x={-30}
+                          y={-7.5}
+                          width={60}
+                          height={15}
+                          rx={4}
+                          fill="#fef2f2"
+                          stroke="#dc2626"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={0}
+                          y={3}
+                          textAnchor="middle"
+                          className="font-mono-tabular fill-red-700 text-[8.5px] font-bold"
+                        >
+                          +poste ({sp.lengthM.toFixed(1)}m)
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+
+            {/* Postes numerados P-01, P-02... */}
+            {structure.posts.map((post) => {
+              const sp = worldToScreen(post.pos);
+              const isHeavy = post.role === 'corner' || post.role === 'header';
+              const isCritical = post.status === 'critical';
+              const isWarning = post.status === 'warning';
+              const isSelected = selectedPostId === post.id;
+              const sizePx = isHeavy ? 10 : post.role === 'perimeter' ? 8.5 : 7.5;
+              const fill = isCritical
+                ? '#dc2626'
+                : isHeavy
+                  ? '#3b2213'
+                  : post.role === 'perimeter'
+                    ? '#5c3820'
+                    : '#7a5233';
+
+              return (
+                <g
+                  key={post.id}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSelectPost(isSelected ? null : post.id);
+                    onSelectPlant(null);
+                  }}
+                  className="cursor-pointer"
+                >
+                  {(isCritical || isWarning || isSelected) && (
+                    <circle
+                      cx={sp.x}
+                      cy={sp.y}
+                      r={sizePx * 0.9 + 4}
+                      fill={isCritical ? '#ef4444' : '#f59e0b'}
+                      fillOpacity={0.22}
+                      stroke={isCritical ? '#dc2626' : '#d97706'}
+                      strokeWidth={1.4}
+                    />
+                  )}
+                  <rect
+                    x={sp.x - sizePx * 0.5}
+                    y={sp.y - sizePx * 0.5}
+                    width={sizePx}
+                    height={sizePx}
+                    rx={isHeavy ? 2 : 1.5}
+                    fill={fill}
+                    stroke="#ffffff"
+                    strokeWidth={1.4}
+                  />
+                  {camera.pxPerMeter >= 18 && post.role !== 'corner' && (
+                    <text
+                      x={sp.x}
+                      y={sp.y - sizePx * 0.5 - 3}
+                      textAnchor="middle"
+                      className="pointer-events-none font-mono-tabular text-[8px] font-bold"
+                      fill={isCritical ? '#b91c1c' : '#451a03'}
+                    >
+                      {post.id}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        )}
+
         {/* Arcos y etiquetas de ángulos internos */}
         {!metrics.isSelfIntersecting &&
           metrics.angles.map((ang, i) => {
@@ -1183,6 +1357,15 @@ export function PlotCanvas2D({
               Riesgo sombra/hongos: {plantingLayout.overlaps.length}{' '}
               {plantingLayout.overlaps.length === 1 ? 'par' : 'pares'} &lt; 2.3 m (requiere poda
               estricta)
+            </span>
+          </div>
+        )}
+        {showStructure && structure.stats.hasCriticalAlerts && (
+          <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50/95 px-3 py-1.5 text-xs font-semibold text-red-900 shadow-xs backdrop-blur-xs">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+            <span>
+              Estructura crítica: {structure.stats.criticalSpanCount} tramos ·{' '}
+              {structure.stats.criticalPostCount} postes en rojo (agregar poste intermedio)
             </span>
           </div>
         )}

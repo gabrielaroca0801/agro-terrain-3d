@@ -1,9 +1,23 @@
-import { CircleDot, Compass, Download, Grid, Layers, RotateCcw, Sprout } from 'lucide-react';
+import {
+  Box,
+  CircleDot,
+  Columns2,
+  Compass,
+  Construction,
+  Download,
+  Grid,
+  Map,
+  RotateCcw,
+  Sprout,
+} from 'lucide-react';
 import { SOTARA_PLOT_METADATA } from '../geo';
 
 export type SnapStepM = 0 | 0.1 | 0.5 | 1;
+export type ViewMode = '2d' | 'split' | '3d';
 
 interface HeaderBarProps {
+  viewMode: ViewMode;
+  onChangeViewMode: (mode: ViewMode) => void;
   showGrid: boolean;
   onToggleGrid: () => void;
   showDiagonals: boolean;
@@ -14,6 +28,8 @@ interface HeaderBarProps {
   onTogglePlants: () => void;
   showCanopies: boolean;
   onToggleCanopies: () => void;
+  showStructure: boolean;
+  onToggleStructure: () => void;
   snapStepM: SnapStepM;
   onChangeSnapStep: (step: SnapStepM) => void;
   onResetAll: () => void;
@@ -21,25 +37,25 @@ interface HeaderBarProps {
 }
 
 export function HeaderBar({
+  viewMode,
+  onChangeViewMode,
   showGrid,
   onToggleGrid,
-  showDiagonals,
-  onToggleDiagonals,
-  showGpsReference,
-  onToggleGpsReference,
   showPlants,
   onTogglePlants,
   showCanopies,
   onToggleCanopies,
-  snapStepM,
-  onChangeSnapStep,
+  showStructure,
+  onToggleStructure,
+  showGpsReference,
+  onToggleGpsReference,
   onResetAll,
   onExportJson,
 }: HeaderBarProps) {
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
+    <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2 shadow-2xs">
       {/* Identidad del proyecto */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
         <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-700 text-white shadow-xs">
           <Compass className="h-5 w-5" />
         </div>
@@ -49,7 +65,7 @@ export function HeaderBar({
               Agro Terrain 3D
             </h1>
             <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
-              Paso 2 · Geo 2D + Siembra
+              Paso 3 · Emparrado 2D/3D
             </span>
           </div>
           <p className="text-xs text-slate-500">
@@ -58,117 +74,129 @@ export function HeaderBar({
         </div>
       </div>
 
-      {/* Herramientas del lienzo 2D */}
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        <div className="hidden items-center gap-1 rounded-lg bg-slate-100 p-1 text-xs xl:flex">
-          <span className="px-2 font-medium text-slate-500">Snap vértices:</span>
-          {([0, 0.1, 0.5, 1] as const).map((step) => (
+      {/* Selector de vista 2D / Lado a Lado / 3D */}
+      <div className="flex items-center rounded-xl bg-slate-100 p-1 ring-1 ring-slate-200/80">
+        {(
+          [
+            { id: '2d', label: 'Plano 2D', icon: Map },
+            { id: 'split', label: '2D + 3D', icon: Columns2 },
+            { id: '3d', label: 'Vista 3D', icon: Box },
+          ] as const
+        ).map(({ id, label, icon: Icon }) => {
+          const active = viewMode === id;
+          return (
             <button
-              key={step}
+              key={id}
               type="button"
-              onClick={() => onChangeSnapStep(step)}
-              className={`rounded-md px-2 py-1 font-mono-tabular text-[11px] font-medium transition ${
-                snapStepM === step
-                  ? 'bg-white text-emerald-800 shadow-2xs ring-1 ring-slate-200'
+              onClick={() => onChangeViewMode(id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                active
+                  ? 'bg-emerald-700 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {step === 0 ? 'Libre' : `${step.toFixed(step === 1 ? 0 : 1)}m`}
+              <Icon className="h-3.5 w-3.5" />
+              <span>{label}</span>
             </button>
-          ))}
-        </div>
+          );
+        })}
+      </div>
 
-        <button
-          type="button"
-          onClick={onTogglePlants}
-          title="Mostrar/ocultar plantas numeradas"
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-            showPlants
-              ? 'border-green-300 bg-green-50 text-green-800'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <Sprout className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Plantas</span>
-        </button>
+      {/* Capas del lienzo y acciones */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {viewMode !== '3d' && (
+          <>
+            <button
+              type="button"
+              onClick={onToggleStructure}
+              title="Mostrar/ocultar postes, tensores y cables en 2D"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                showStructure
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Construction className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Estructura</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={onToggleCanopies}
-          disabled={!showPlants}
-          title="Mostrar/ocultar radios de copa adulta"
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-45 ${
-            showPlants && showCanopies
-              ? 'border-green-300 bg-green-50 text-green-800'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <CircleDot className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Copas</span>
-        </button>
+            <button
+              type="button"
+              onClick={onTogglePlants}
+              title="Mostrar/ocultar plantas numeradas en 2D"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                showPlants
+                  ? 'border-green-300 bg-green-50 text-green-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Sprout className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Plantas</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={onToggleGrid}
-          title="Mostrar/ocultar cuadrícula de 1 metro"
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-            showGrid
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <Grid className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">Grilla 1m</span>
-        </button>
+            <button
+              type="button"
+              onClick={onToggleCanopies}
+              disabled={!showPlants}
+              title="Mostrar/ocultar radios de copa adulta en 2D"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-45 ${
+                showPlants && showCanopies
+                  ? 'border-green-300 bg-green-50 text-green-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <CircleDot className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">Copas</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={onToggleDiagonals}
-          title="Mostrar/ocultar diagonales de triangulación"
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-            showDiagonals
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <Layers className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">Diagonales</span>
-        </button>
+            <button
+              type="button"
+              onClick={onToggleGrid}
+              title="Mostrar/ocultar cuadrícula de 1 metro"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                showGrid
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Grid className="h-3.5 w-3.5" />
+            </button>
 
-        <button
-          type="button"
-          onClick={onToggleGpsReference}
-          title="Mostrar polígono GPS sin ajuste como referencia"
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-            showGpsReference
-              ? 'border-amber-200 bg-amber-50 text-amber-800'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <span className="h-2 w-2 rounded-full border border-dashed border-current" />
-          <span className="hidden lg:inline">Ref. GPS</span>
-        </button>
+            <button
+              type="button"
+              onClick={onToggleGpsReference}
+              title="Mostrar referencia GPS original"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                showGpsReference
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <span className="h-2.5 w-2.5 rounded-full border border-dashed border-current" />
+            </button>
 
-        <div className="h-5 w-px bg-slate-200" />
+            <div className="h-5 w-px bg-slate-200" />
+          </>
+        )}
 
         <button
           type="button"
           onClick={onExportJson}
-          title="Exportar lote y puntos de siembra en JSON"
+          title="Exportar lote, siembra y estructura en JSON"
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
         >
           <Download className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Exportar</span>
+          <span className="hidden md:inline">Exportar</span>
         </button>
 
         <button
           type="button"
           onClick={onResetAll}
-          title="Restaurar coordenadas GPS originales de Sotará y distribución"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50"
+          title="Restaurar diseño inicial"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Reiniciar</span>
+          <span className="hidden md:inline">Reiniciar</span>
         </button>
       </div>
     </header>

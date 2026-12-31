@@ -3,8 +3,10 @@ import {
   ControlSidebar,
   HeaderBar,
   PlotCanvas2D,
+  TrellisScene3D,
   type SidebarTab,
   type SnapStepM,
+  type ViewMode,
 } from './components';
 import {
   SOTARA_DEFAULT_VERTICES,
@@ -28,6 +30,11 @@ import {
   type PlantOverrideMap,
   type PlantingConfig,
 } from './layout';
+import {
+  DEFAULT_STRUCTURE_CONFIG,
+  computeTrellisStructure,
+  type StructureConfig,
+} from './structure';
 
 function createInitialGeoState(): {
   frame: LocalFrame;
@@ -56,10 +63,15 @@ export function App() {
   const [selectedVertexIndex, setSelectedVertexIndex] = useState<number | null>(null);
 
   // Estado de distribución agronómica (Paso 2)
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('layout');
   const [plantingConfig, setPlantingConfig] = useState<PlantingConfig>(DEFAULT_PLANTING_CONFIG);
   const [plantOverrides, setPlantOverrides] = useState<PlantOverrideMap>({});
   const [selectedPlantKey, setSelectedPlantKey] = useState<string | null>(null);
+
+  // Estado estructural y vista 3D (Paso 3)
+  const [structureConfig, setStructureConfig] = useState<StructureConfig>(DEFAULT_STRUCTURE_CONFIG);
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('structure');
+  const [viewMode, setViewMode] = useState<ViewMode>('split');
 
   // Capas del lienzo 2D
   const [showGrid, setShowGrid] = useState(true);
@@ -67,6 +79,7 @@ export function App() {
   const [showGpsReference, setShowGpsReference] = useState(true);
   const [showPlants, setShowPlants] = useState(true);
   const [showCanopies, setShowCanopies] = useState(true);
+  const [showStructure, setShowStructure] = useState(true);
   const [snapStepM, setSnapStepM] = useState<SnapStepM>(0.1);
 
   const rawGpsLocalPoints = useMemo(
@@ -109,10 +122,16 @@ export function App() {
     [effectiveLocalPoints, frame],
   );
 
-  // Distribución automática de plantas dentro del polígono
+  // Distribución automática de plantas (Paso 2)
   const plantingLayout = useMemo(
     () => computePlantingLayout(effectiveLocalPoints, plantingConfig, plantOverrides),
     [effectiveLocalPoints, plantingConfig, plantOverrides],
+  );
+
+  // Cálculo estructural de postes, tensores, alambres y cargas (Paso 3)
+  const structure = useMemo(
+    () => computeTrellisStructure(effectiveLocalPoints, plantingLayout, structureConfig),
+    [effectiveLocalPoints, plantingLayout, structureConfig],
   );
 
   const selectedPlant = useMemo(
@@ -249,12 +268,21 @@ export function App() {
   const handleSelectPlant = useCallback((slotKey: string | null) => {
     setSelectedPlantKey(slotKey);
     if (slotKey !== null) {
+      setSelectedPostId(null);
       setSidebarTab('layout');
     }
   }, []);
 
-  const handleSelectVertex = useCallback((idx: number | null) => {
-    setSelectedVertexIndex(idx);
+  const handleSelectPost = useCallback((postId: string | null) => {
+    setSelectedPostId(postId);
+    if (postId !== null) {
+      setSelectedPlantKey(null);
+      setSidebarTab('structure');
+    }
+  }, []);
+
+  const handleChangeStructureConfig = useCallback((patch: Partial<StructureConfig>) => {
+    setStructureConfig((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const handleResetAll = useCallback(() => {
@@ -264,8 +292,10 @@ export function App() {
     setP4SouthOffsetM(fresh.p4SouthOffsetM);
     setPlantingConfig(DEFAULT_PLANTING_CONFIG);
     setPlantOverrides({});
+    setStructureConfig(DEFAULT_STRUCTURE_CONFIG);
     setSelectedVertexIndex(null);
     setSelectedPlantKey(null);
+    setSelectedPostId(null);
   }, []);
 
   const handleExportJson = useCallback(() => {
@@ -300,11 +330,23 @@ export function App() {
             active: p.active,
             localMeters: { x: Number(p.pos.x.toFixed(3)), y: Number(p.pos.y.toFixed(3)) },
             gps: { lat: Number(gps.lat.toFixed(7)), lng: Number(gps.lng.toFixed(7)) },
-            manualShiftCm: p.manualShiftCm,
-            nearestNeighborDistM:
-              p.nearestNeighborDistM !== null ? Number(p.nearestNeighborDistM.toFixed(3)) : null,
           };
         }),
+      },
+      structure: {
+        config: structureConfig,
+        stats: structure.stats,
+        alerts: structure.alerts,
+        posts: structure.posts.map((p) => ({
+          id: p.id,
+          role: p.role,
+          localMeters: { x: Number(p.pos.x.toFixed(3)), y: Number(p.pos.y.toFixed(3)) },
+          diameterCm: p.diameterCm,
+          totalLengthM: p.totalLengthM,
+          tributaryAreaM2: p.tributaryAreaM2,
+          loadKg: p.loadKg,
+          status: p.status,
+        })),
       },
     };
 
@@ -312,7 +354,7 @@ export function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'lote-sotara-siembra-2d.json';
+    a.download = 'lote-sotara-emparrado-completo.json';
     a.click();
     URL.revokeObjectURL(url);
   }, [
@@ -324,12 +366,18 @@ export function App() {
     plantingLayout.plants,
     plantingLayout.resolved,
     plantingLayout.stats,
+    structure.alerts,
+    structure.posts,
+    structure.stats,
+    structureConfig,
     vertices,
   ]);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#f4f6f4]">
       <HeaderBar
+        viewMode={viewMode}
+        onChangeViewMode={setViewMode}
         showGrid={showGrid}
         onToggleGrid={() => setShowGrid((v) => !v)}
         showDiagonals={showDiagonals}
@@ -340,6 +388,8 @@ export function App() {
         onTogglePlants={() => setShowPlants((v) => !v)}
         showCanopies={showCanopies}
         onToggleCanopies={() => setShowCanopies((v) => !v)}
+        showStructure={showStructure}
+        onToggleStructure={() => setShowStructure((v) => !v)}
         snapStepM={snapStepM}
         onChangeSnapStep={setSnapStepM}
         onResetAll={handleResetAll}
@@ -356,7 +406,7 @@ export function App() {
           p4SouthOffsetM={p4SouthOffsetM}
           onChangeP4SouthOffset={setP4SouthOffsetM}
           selectedVertexIndex={selectedVertexIndex}
-          onSelectVertex={handleSelectVertex}
+          onSelectVertex={setSelectedVertexIndex}
           onEditVertexLocal={handleUpdateVertexLocal}
           onEditVertexGps={handleUpdateVertexGps}
           onEditEdgeLength={handleEditEdgeLength}
@@ -371,31 +421,62 @@ export function App() {
           onNudgePlant={handleNudgePlant}
           onResetPlantOverride={handleResetPlantOverride}
           onResetAllPlantOverrides={handleResetAllPlantOverrides}
+          structureConfig={structureConfig}
+          structure={structure}
+          selectedPostId={selectedPostId}
+          onSelectPost={handleSelectPost}
+          onChangeStructureConfig={handleChangeStructureConfig}
         />
 
-        <section className="relative min-h-[420px] flex-1">
-          <PlotCanvas2D
-            vertices={vertices}
-            rawGpsLocalPoints={rawGpsLocalPoints}
-            metrics={metrics}
-            frame={frame}
-            p4SouthOffsetM={p4SouthOffsetM}
-            selectedVertexIndex={selectedVertexIndex}
-            onSelectVertex={handleSelectVertex}
-            onDragVertex={handleUpdateVertexLocal}
-            plantingLayout={plantingLayout}
-            selectedPlantKey={selectedPlantKey}
-            onSelectPlant={handleSelectPlant}
-            onTogglePlantActive={handleTogglePlantActive}
-            onMovePlantTo={handleMovePlantTo}
-            onResetPlantOverride={handleResetPlantOverride}
-            showGrid={showGrid}
-            showDiagonals={showDiagonals}
-            showGpsReference={showGpsReference}
-            showPlants={showPlants}
-            showCanopies={showCanopies}
-            snapStepM={snapStepM}
-          />
+        {/* Área de visualización: Plano 2D, Vista Dividida (2D + 3D) o Escena 3D */}
+        <section className="flex min-h-[420px] min-w-0 flex-1 flex-col xl:flex-row">
+          {viewMode !== '3d' && (
+            <div
+              className={`relative min-h-0 min-w-0 flex-1 ${
+                viewMode === 'split' ? 'border-b border-slate-200 xl:border-r xl:border-b-0' : ''
+              }`}
+            >
+              <PlotCanvas2D
+                vertices={vertices}
+                rawGpsLocalPoints={rawGpsLocalPoints}
+                metrics={metrics}
+                frame={frame}
+                p4SouthOffsetM={p4SouthOffsetM}
+                selectedVertexIndex={selectedVertexIndex}
+                onSelectVertex={setSelectedVertexIndex}
+                onDragVertex={handleUpdateVertexLocal}
+                plantingLayout={plantingLayout}
+                selectedPlantKey={selectedPlantKey}
+                onSelectPlant={handleSelectPlant}
+                onTogglePlantActive={handleTogglePlantActive}
+                onMovePlantTo={handleMovePlantTo}
+                onResetPlantOverride={handleResetPlantOverride}
+                structure={structure}
+                selectedPostId={selectedPostId}
+                onSelectPost={handleSelectPost}
+                showGrid={showGrid}
+                showDiagonals={showDiagonals}
+                showGpsReference={showGpsReference}
+                showPlants={showPlants}
+                showCanopies={showCanopies}
+                showStructure={showStructure}
+                snapStepM={snapStepM}
+              />
+            </div>
+          )}
+
+          {viewMode !== '2d' && (
+            <div className="relative min-h-[340px] min-w-0 flex-1">
+              <TrellisScene3D
+                vertices={vertices}
+                metrics={metrics}
+                plantingLayout={plantingLayout}
+                structure={structure}
+                selectedPostId={selectedPostId}
+                onSelectPost={handleSelectPost}
+              />
+            </div>
+          )}
         </section>
       </main>
     </div>
