@@ -7,6 +7,8 @@ import {
   computePolygonMetrics,
   computeSolarExposureSummary,
   computeSolarPosition,
+  computeTileGridForGpsPoints,
+  computeVertexUvOnTileGrid,
   createLocalFrame,
   distance2D,
   getTerrainElevation,
@@ -14,6 +16,8 @@ import {
   gpsToLocal,
   localToGps,
   reconstructQuadFromSidesAndDiagonal,
+  shiftGpsByMeters,
+  unshiftGpsByMeters,
 } from './index';
 
 describe('Geo projection & polygon geometry (Sotará, Cauca)', () => {
@@ -138,5 +142,29 @@ describe('Geo projection & polygon geometry (Sotará, Cauca)', () => {
       'equinox_mar',
     );
     expect(exposure.averageHours).toBeGreaterThan(8);
+  });
+
+  it('round-trips satellite alignment GPS offsets and computes valid Web Mercator tile UVs', () => {
+    const p1 = SOTARA_DEFAULT_VERTICES[0].gps;
+    const offset = { eastM: 4.5, northM: -3.2 };
+    const shifted = shiftGpsByMeters(p1, offset, frame);
+    expect(shifted.lat).toBeLessThan(p1.lat);
+    expect(shifted.lng).toBeGreaterThan(p1.lng);
+
+    const restored = unshiftGpsByMeters(shifted, offset, frame);
+    expect(restored.lat).toBeCloseTo(p1.lat, 8);
+    expect(restored.lng).toBeCloseTo(p1.lng, 8);
+
+    const gpsList = SOTARA_DEFAULT_VERTICES.map((v) => v.gps);
+    const grid = computeTileGridForGpsPoints(gpsList, 19);
+    expect(grid.numTilesX).toBeGreaterThanOrEqual(1);
+    expect(grid.numTilesY).toBeGreaterThanOrEqual(1);
+    for (const g of gpsList) {
+      const uv = computeVertexUvOnTileGrid(g, grid);
+      expect(uv.u).toBeGreaterThanOrEqual(0);
+      expect(uv.u).toBeLessThanOrEqual(1);
+      expect(uv.v).toBeGreaterThanOrEqual(0);
+      expect(uv.v).toBeLessThanOrEqual(1);
+    }
   });
 });

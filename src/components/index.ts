@@ -1,5 +1,6 @@
 export { HeaderBar, type SnapStepM, type ViewMode } from './HeaderBar';
 export { PlotCanvas2D } from './PlotCanvas2D';
+export { SatelliteMap2D } from './SatelliteMap2D';
 export { ControlSidebar, type SidebarTab } from './ControlSidebar';
 export { PlantLayoutPanel } from './PlantLayoutPanel';
 export { StructurePanel } from './StructurePanel';

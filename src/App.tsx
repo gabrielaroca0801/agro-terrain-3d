@@ -3,6 +3,7 @@ import {
   ControlSidebar,
   HeaderBar,
   PlotCanvas2D,
+  SatelliteMap2D,
   StakingAndBomView,
   TrellisScene3D,
   type SidebarTab,
@@ -10,6 +11,7 @@ import {
   type ViewMode,
 } from './components';
 import {
+  DEFAULT_SATELLITE_ALIGNMENT,
   DEFAULT_SLOPE_CONFIG,
   DEFAULT_SOLAR_CONFIG,
   SOTARA_DEFAULT_VERTICES,
@@ -29,6 +31,7 @@ import {
   type ObstacleKind,
   type PlotVertex,
   type Point2D,
+  type SatelliteAlignmentOffset,
   type SolarConfig,
   type TerrainObstacle,
   type TerrainSlopeConfig,
@@ -62,6 +65,7 @@ interface SavedProjectConfig {
     obstacles?: TerrainObstacle[];
     solarConfig?: SolarConfig;
     isTapeCalibrated?: boolean;
+    satAlignment?: SatelliteAlignmentOffset;
   };
 }
 
@@ -144,9 +148,13 @@ export function App() {
   const [solarConfig, setSolarConfig] = useState<SolarConfig>(DEFAULT_SOLAR_CONFIG);
   const [isSunPlaying, setIsSunPlaying] = useState(false);
 
-  // Navegación y feedback
+  // Navegación, modo 2D (CAD vs Mapa Satelital) y feedback
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('realism');
   const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [mode2D, setMode2D] = useState<'cad' | 'satellite'>('cad');
+  const [satAlignment, setSatAlignment] = useState<SatelliteAlignmentOffset>(
+    DEFAULT_SATELLITE_ALIGNMENT,
+  );
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
     message: string;
@@ -467,6 +475,7 @@ export function App() {
     setPlacingObstacleKind(null);
     setSolarConfig(DEFAULT_SOLAR_CONFIG);
     setIsSunPlaying(false);
+    setSatAlignment(DEFAULT_SATELLITE_ALIGNMENT);
     setSelectedVertexIndex(null);
     setSelectedPlantKey(null);
     setSelectedPostId(null);
@@ -490,6 +499,7 @@ export function App() {
         obstacles,
         solarConfig,
         isTapeCalibrated,
+        satAlignment,
       },
       summary: {
         areaM2: Number(metrics.areaM2.toFixed(2)),
@@ -523,6 +533,7 @@ export function App() {
     plantOverrides,
     plantingConfig,
     plantingLayout,
+    satAlignment,
     slopeConfig,
     solarConfig,
     structure,
@@ -557,6 +568,11 @@ export function App() {
         setObstacles(Array.isArray(st.obstacles) ? st.obstacles : []);
         setSolarConfig(st.solarConfig ? { ...DEFAULT_SOLAR_CONFIG, ...st.solarConfig } : DEFAULT_SOLAR_CONFIG);
         setIsTapeCalibrated(Boolean(st.isTapeCalibrated));
+        setSatAlignment(
+          st.satAlignment
+            ? { ...DEFAULT_SATELLITE_ALIGNMENT, ...st.satAlignment }
+            : DEFAULT_SATELLITE_ALIGNMENT,
+        );
         setSelectedVertexIndex(null);
         setSelectedPlantKey(null);
         setSelectedPostId(null);
@@ -673,43 +689,95 @@ export function App() {
           <section className="flex min-h-[420px] min-w-0 flex-1 flex-col xl:flex-row">
             {viewMode !== '3d' && (
               <div
-                className={`relative min-h-0 min-w-0 flex-1 ${
+                className={`flex min-h-0 min-w-0 flex-1 flex-col ${
                   viewMode === 'split'
                     ? 'border-b border-slate-200 xl:border-r xl:border-b-0'
                     : ''
                 }`}
               >
-                <PlotCanvas2D
-                  vertices={vertices}
-                  rawGpsLocalPoints={rawGpsLocalPoints}
-                  metrics={metrics}
-                  frame={frame}
-                  p4SouthOffsetM={p4SouthOffsetM}
-                  selectedVertexIndex={selectedVertexIndex}
-                  onSelectVertex={setSelectedVertexIndex}
-                  onDragVertex={handleUpdateVertexLocal}
-                  plantingLayout={plantingLayout}
-                  selectedPlantKey={selectedPlantKey}
-                  onSelectPlant={handleSelectPlant}
-                  onTogglePlantActive={handleTogglePlantActive}
-                  onMovePlantTo={handleMovePlantTo}
-                  onResetPlantOverride={handleResetPlantOverride}
-                  structure={structure}
-                  selectedPostId={selectedPostId}
-                  onSelectPost={handleSelectPost}
-                  slopeConfig={slopeConfig}
-                  obstacles={obstacles}
-                  placingObstacleKind={placingObstacleKind}
-                  onPlaceObstacleAt={handlePlaceObstacleAt}
-                  onMoveObstacleTo={handleMoveObstacleTo}
-                  showGrid={showGrid}
-                  showDiagonals={showDiagonals}
-                  showGpsReference={showGpsReference}
-                  showPlants={showPlants}
-                  showCanopies={showCanopies}
-                  showStructure={showStructure}
-                  snapStepM={snapStepM}
-                />
+                {/* Barra superior del panel 2D: alternar Plano CAD (1m) vs Mapa Satelital sin colisiones */}
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5">
+                  <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setMode2D('cad')}
+                      className={`rounded-md px-2.5 py-1 transition ${
+                        mode2D === 'cad'
+                          ? 'bg-emerald-700 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Plano CAD (1m)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode2D('satellite')}
+                      className={`rounded-md px-2.5 py-1 transition ${
+                        mode2D === 'satellite'
+                          ? 'bg-sky-700 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Mapa Satelital
+                    </button>
+                  </div>
+
+                  <span className="font-mono-tabular hidden text-[11px] font-semibold text-slate-500 sm:inline">
+                    {metrics.areaM2.toFixed(1)} m² · {plantingLayout.stats.activeCount} pl. ·{' '}
+                    {structure.stats.totalPosts} postes
+                  </span>
+                </div>
+
+                <div className="relative min-h-0 flex-1">
+                  {mode2D === 'satellite' ? (
+                    <SatelliteMap2D
+                      vertices={vertices}
+                      metrics={metrics}
+                      frame={frame}
+                      plantingLayout={plantingLayout}
+                      structure={structure}
+                      obstacles={obstacles}
+                      satAlignment={satAlignment}
+                      onChangeSatAlignment={setSatAlignment}
+                      onEditVertexGps={handleUpdateVertexGps}
+                      showPlants={showPlants}
+                      showCanopies={showCanopies}
+                      showStructure={showStructure}
+                    />
+                  ) : (
+                    <PlotCanvas2D
+                      vertices={vertices}
+                      rawGpsLocalPoints={rawGpsLocalPoints}
+                      metrics={metrics}
+                      frame={frame}
+                      p4SouthOffsetM={p4SouthOffsetM}
+                      selectedVertexIndex={selectedVertexIndex}
+                      onSelectVertex={setSelectedVertexIndex}
+                      onDragVertex={handleUpdateVertexLocal}
+                      plantingLayout={plantingLayout}
+                      selectedPlantKey={selectedPlantKey}
+                      onSelectPlant={handleSelectPlant}
+                      onTogglePlantActive={handleTogglePlantActive}
+                      onMovePlantTo={handleMovePlantTo}
+                      onResetPlantOverride={handleResetPlantOverride}
+                      structure={structure}
+                      selectedPostId={selectedPostId}
+                      onSelectPost={handleSelectPost}
+                      slopeConfig={slopeConfig}
+                      obstacles={obstacles}
+                      placingObstacleKind={placingObstacleKind}
+                      onPlaceObstacleAt={handlePlaceObstacleAt}
+                      onMoveObstacleTo={handleMoveObstacleTo}
+                      showGrid={showGrid}
+                      showDiagonals={showDiagonals}
+                      showGpsReference={showGpsReference}
+                      showPlants={showPlants}
+                      showCanopies={showCanopies}
+                      showStructure={showStructure}
+                      snapStepM={snapStepM}
+                    />
+                  )}
+                </div>
               </div>
             )}
 
@@ -725,6 +793,7 @@ export function App() {
                   obstacles={obstacles}
                   solarConfig={solarConfig}
                   solarPos={solarPos}
+                  satAlignment={satAlignment}
                   selectedPostId={selectedPostId}
                   onSelectPost={handleSelectPost}
                 />

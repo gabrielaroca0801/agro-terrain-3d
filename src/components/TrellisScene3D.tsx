@@ -11,19 +11,26 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Satellite,
   Sun,
 } from 'lucide-react';
 import {
+  computeVertexUvOnTileGrid,
+  fetchEsriSatelliteCanvas,
   formatSolarHour,
   getMaxTerrainElevation,
   getRoofElevation,
   getTerrainElevation,
+  localToGps,
+  shiftGpsByMeters,
   type LocalFrame,
   type PlotVertex,
   type Point2D,
   type PolygonMetrics,
+  type SatelliteAlignmentOffset,
   type SolarConfig,
   type SolarPositionResult,
+  type StitchedSatelliteTexture,
   type TerrainObstacle,
   type TerrainSlopeConfig,
 } from '../geo';
@@ -47,6 +54,7 @@ interface TrellisScene3DProps {
   obstacles: TerrainObstacle[];
   solarConfig: SolarConfig;
   solarPos: SolarPositionResult;
+  satAlignment: SatelliteAlignmentOffset;
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
 }
@@ -105,14 +113,20 @@ function PlotTerrainMesh({
   frame,
   slopeConfig,
   showUnderground,
+  satTexture,
+  satData,
+  satAlignment,
 }: {
   vertices: PlotVertex[];
   centroid: Point2D;
   frame: LocalFrame;
   slopeConfig: TerrainSlopeConfig;
   showUnderground: boolean;
+  satTexture: THREE.CanvasTexture | null;
+  satData: StitchedSatelliteTexture | null;
+  satAlignment: SatelliteAlignmentOffset;
 }) {
-  const { plotGeo, meadowGeo } = useMemo(() => {
+  const { plotGeo, meadowGeo, satPatchGeo } = useMemo(() => {
     // 1. Malla del lote exacto
     let pGeo: THREE.BufferGeometry | null = null;
     if (vertices.length >= 3) {
@@ -125,13 +139,24 @@ function PlotTerrainMesh({
       const sg = new THREE.ShapeGeometry(shape, 4);
       sg.rotateX(-Math.PI / 2);
       const posAttr = sg.attributes.position;
+      const uvs = new Float32Array(posAttr.count * 2);
+
       for (let i = 0; i < posAttr.count; i++) {
         const vx = posAttr.getX(i);
         const vz = posAttr.getZ(i);
         const elev = getTerrainElevation({ x: vx, y: vz }, centroid, frame, slopeConfig);
         posAttr.setY(i, elev);
+        if (satData) {
+          const gps = shiftGpsByMeters(localToGps({ x: vx, y: vz }, frame), satAlignment, frame);
+          const uv = computeVertexUvOnTileGrid(gps, satData.grid);
+          uvs[i * 2] = uv.u;
+          uvs[i * 2 + 1] = uv.v;
+        }
       }
       posAttr.needsUpdate = true;
+      if (satData) {
+        sg.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      }
       sg.computeVertexNormals();
       pGeo = sg;
     }
@@ -149,15 +174,39 @@ function PlotTerrainMesh({
     mPos.needsUpdate = true;
     mGeo.computeVertexNormals();
 
-    return { plotGeo: pGeo, meadowGeo: mGeo };
-  }, [centroid, frame, slopeConfig, vertices]);
+    // 3. Parche satelital de contexto (70 m x 70 m) con UV Web Mercator exactas
+    let patchGeo: THREE.BufferGeometry | null = null;
+    if (satData) {
+      const pg = new THREE.PlaneGeometry(72, 72, 24, 24);
+      pg.rotateX(-Math.PI / 2);
+      const pPos = pg.attributes.position;
+      const pUvs = new Float32Array(pPos.count * 2);
+      for (let i = 0; i < pPos.count; i++) {
+        const vx = pPos.getX(i) + centroid.x;
+        const vz = pPos.getZ(i) + centroid.y;
+        const elev = getTerrainElevation({ x: vx, y: vz }, centroid, frame, slopeConfig) - 0.015;
+        pPos.setXYZ(i, vx, elev, vz);
+        const gps = shiftGpsByMeters(localToGps({ x: vx, y: vz }, frame), satAlignment, frame);
+        const uv = computeVertexUvOnTileGrid(gps, satData.grid);
+        pUvs[i * 2] = uv.u;
+        pUvs[i * 2 + 1] = uv.v;
+      }
+      pPos.needsUpdate = true;
+      pg.setAttribute('uv', new THREE.BufferAttribute(pUvs, 2));
+      pg.computeVertexNormals();
+      patchGeo = pg;
+    }
+
+    return { plotGeo: pGeo, meadowGeo: mGeo, satPatchGeo: patchGeo };
+  }, [centroid, frame, satAlignment, satData, slopeConfig, vertices]);
 
   useEffect(() => {
     return () => {
       plotGeo?.dispose();
       meadowGeo.dispose();
+      satPatchGeo?.dispose();
     };
-  }, [meadowGeo, plotGeo]);
+  }, [meadowGeo, plotGeo, satPatchGeo]);
 
   return (
     <group>
@@ -170,15 +219,28 @@ function PlotTerrainMesh({
         />
       </mesh>
 
-      {plotGeo && (
-        <mesh geometry={plotGeo} receiveShadow>
+      {satTexture && satPatchGeo ? (
+        <mesh geometry={satPatchGeo} receiveShadow>
           <meshStandardMaterial
-            color="#6b5139"
+            key="sat-terrain-mat"
+            map={satTexture}
             roughness={0.92}
             transparent={showUnderground}
             opacity={showUnderground ? 0.45 : 1}
           />
         </mesh>
+      ) : (
+        plotGeo && (
+          <mesh geometry={plotGeo} receiveShadow>
+            <meshStandardMaterial
+              key="soil-terrain-mat"
+              color="#6b5139"
+              roughness={0.92}
+              transparent={showUnderground}
+              opacity={showUnderground ? 0.45 : 1}
+            />
+          </mesh>
+        )
       )}
     </group>
   );
@@ -724,6 +786,7 @@ export function TrellisScene3D({
   obstacles,
   solarConfig,
   solarPos,
+  satAlignment,
   selectedPostId,
   onSelectPost,
 }: TrellisScene3DProps) {
@@ -731,8 +794,80 @@ export function TrellisScene3D({
   const [orbitPresetKey, setOrbitPresetKey] = useState('iso-0');
   const [showUnderground, setShowUnderground] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
+  const [useSatelliteTexture, setUseSatelliteTexture] = useState(false);
+  const [satStatus, setSatStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>('idle');
+  const [satData, setSatData] = useState<StitchedSatelliteTexture | null>(null);
+  const [satTexture, setSatTexture] = useState<THREE.CanvasTexture | null>(null);
   const [autoWalk, setAutoWalk] = useState(false);
   const [aisleIdx, setAisleIdx] = useState(0);
+
+  // Descargar tiles de Esri en un canvas offscreen cuando se activa "Textura Satelital"
+  useEffect(() => {
+    if (!useSatelliteTexture) {
+      setSatStatus('idle');
+      setSatData(null);
+      setSatTexture((prev) => {
+        prev?.dispose();
+        return null;
+      });
+      return;
+    }
+
+    let cancelled = false;
+    setSatStatus('loading');
+
+    // Esquinas del parche de 72 m x 72 m centrado en el lote (+ margen para desfase)
+    const half = 42;
+    const patchLocalCorners: Point2D[] = [
+      { x: metrics.centroid.x - half, y: metrics.centroid.y - half },
+      { x: metrics.centroid.x + half, y: metrics.centroid.y - half },
+      { x: metrics.centroid.x + half, y: metrics.centroid.y + half },
+      { x: metrics.centroid.x - half, y: metrics.centroid.y + half },
+    ];
+    const patchGpsCorners = patchLocalCorners.map((pt) =>
+      shiftGpsByMeters(localToGps(pt, frame), satAlignment, frame),
+    );
+
+    fetchEsriSatelliteCanvas(patchGpsCorners, 18)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res) {
+          setSatStatus('fallback');
+          setSatData(null);
+          setSatTexture((prev) => {
+            prev?.dispose();
+            return null;
+          });
+          return;
+        }
+        const tex = new THREE.CanvasTexture(res.canvas);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 8;
+        tex.needsUpdate = true;
+
+        setSatData(res);
+        setSatTexture((prev) => {
+          prev?.dispose();
+          return tex;
+        });
+        setSatStatus('ready');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSatStatus('fallback');
+        setSatData(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [frame, metrics.centroid.x, metrics.centroid.y, satAlignment, useSatelliteTexture]);
+
+  useEffect(() => {
+    return () => {
+      satTexture?.dispose();
+    };
+  }, [satTexture]);
 
   const polygonPts = useMemo(() => vertices.map((v) => v.pos), [vertices]);
   const maxGroundY = useMemo(
@@ -842,13 +977,16 @@ export function TrellisScene3D({
           </mesh>
         )}
 
-        {/* Terreno inclinado real */}
+        {/* Terreno inclinado real (con Textura Satelital opcional o fallback color tierra) */}
         <PlotTerrainMesh
           vertices={vertices}
           centroid={metrics.centroid}
           frame={frame}
           slopeConfig={slopeConfig}
           showUnderground={showUnderground}
+          satTexture={satTexture}
+          satData={satData}
+          satAlignment={satAlignment}
         />
 
         {/* Obstáculos reales en 3D (árboles con sombra, piedras, zonas húmedas) */}
@@ -960,6 +1098,22 @@ export function TrellisScene3D({
 
           <button
             type="button"
+            onClick={() => setUseSatelliteTexture((v) => !v)}
+            title="Proyectar tiles de Esri World Imagery sobre la malla 3D del terreno"
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+              useSatelliteTexture
+                ? 'bg-sky-700 text-white shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Satellite className="h-3.5 w-3.5" />
+            <span>
+              {satStatus === 'loading' ? 'Cargando...' : 'Textura Satelital'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowUnderground((v) => !v)}
             title="Hacer el terreno semitransparente para ver el enterrado de postes"
             className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
@@ -989,6 +1143,18 @@ export function TrellisScene3D({
             {formatSolarHour(solarConfig.hourOfDay)}
           </span>
         </div>
+
+        {satStatus === 'fallback' && useSatelliteTexture && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-1.5 text-[11px] font-semibold text-amber-950 shadow-xs">
+            Sin acceso a tiles satelitales (red/CORS) — usando color tierra de respaldo.
+          </div>
+        )}
+
+        {satStatus === 'ready' && useSatelliteTexture && (
+          <div className="pointer-events-none rounded-lg bg-slate-900/75 px-2 py-1 text-[10px] font-medium text-white">
+            Textura 3D: © Esri World Imagery
+          </div>
+        )}
 
         {structure.stats.hasCriticalAlerts && (
           <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50/95 px-3 py-1.5 text-xs font-semibold text-red-900 shadow-xs backdrop-blur-xs">
