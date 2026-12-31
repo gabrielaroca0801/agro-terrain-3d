@@ -5,6 +5,7 @@ import {
   getMaxTerrainElevation,
   getRoofElevation,
   getTerrainElevation,
+  polygonArea,
   polygonCentroid,
   type LocalFrame,
   type Point2D,
@@ -358,6 +359,15 @@ export function computeTrellisStructure(
 
   // 4. Postes internos de soporte alineados con cada surco (vano máximo configurable 4..6 m)
   const activePlants = layout.plants.filter((p) => p.active);
+  const activePlantsByRow = new Map<number, typeof activePlants>();
+  for (const pl of activePlants) {
+    let list = activePlantsByRow.get(pl.rowIndex);
+    if (!list) {
+      list = [];
+      activePlantsByRow.set(pl.rowIndex, list);
+    }
+    list.push(pl);
+  }
   const rowWireDrafts: { from: InternalPostDraft; to: InternalPostDraft; rowIndex: number }[] = [];
 
   for (const rEnd of rowEndpointsList) {
@@ -368,6 +378,7 @@ export function computeTrellisStructure(
     const dy = endPos.y - startPos.y;
     const dirX = dx / (totalLen || 1);
     const dirY = dy / (totalLen || 1);
+    const rowPlants = activePlantsByRow.get(rEnd.rowIndex) ?? [];
 
     const rowSeq: InternalPostDraft[] = [rEnd.startPost];
 
@@ -381,7 +392,7 @@ export function computeTrellisStructure(
         };
 
         // Evitar que el hueco del poste caiga exactamente encima del tallo de una plántula (< 0.30 m)
-        const collidingPlant = activePlants.find((pl) => distance2D(pl.pos, cand) < 0.3);
+        const collidingPlant = rowPlants.find((pl) => distance2D(pl.pos, cand) < 0.3);
         if (collidingPlant) {
           const shiftPlus = tDist + 0.35;
           const shiftMinus = tDist - 0.35;
@@ -393,7 +404,7 @@ export function computeTrellisStructure(
             x: startPos.x + dirX * shiftMinus,
             y: startPos.y + dirY * shiftMinus,
           };
-          const clearPlus = !activePlants.some((pl) => distance2D(pl.pos, candPlus) < 0.28);
+          const clearPlus = !rowPlants.some((pl) => distance2D(pl.pos, candPlus) < 0.28);
           if (clearPlus && shiftPlus < totalLen - 0.8) {
             tDist = shiftPlus;
             cand = candPlus;
@@ -661,26 +672,85 @@ export function computeTrellisStructure(
     }
   }
 
-  // 9. Simulación de área tributaria (celdas Voronoi 0.35 m) y cargas en postes y tramos de alambre
+  // 9. Simulación O(N) de área tributaria y cargas en postes y tramos (escalable a >10.000 plantas)
   const bounds = computeBoundingBox(polygon);
-  const sampleStep = 0.35;
+  const lotAreaM2 = Math.max(1, polygonArea(polygon));
+  // Paso adaptativo: 0.35 m en lotes pequeños, escalando para mantener <= ~4.500 muestras en fincas grandes
+  const sampleStep = Math.max(0.35, Math.sqrt(lotAreaM2 / 4200));
   const cellArea = sampleStep * sampleStep;
 
   if (posts.length > 0) {
+    // Índice espacial para búsqueda O(1) del poste más cercano
+    const postCellSize = Math.max(config.interiorMaxSpanM, config.perimeterPostSpacingM, 4.5);
+    const postBuckets = new Map<string, PostSpec[]>();
+    for (const post of posts) {
+      const cx = Math.floor(post.pos.x / postCellSize);
+      const cy = Math.floor(post.pos.y / postCellSize);
+      const k = `${cx},${cy}`;
+      let list = postBuckets.get(k);
+      if (!list) {
+        list = [];
+        postBuckets.set(k, list);
+      }
+      list.push(post);
+    }
+
+    const findNearestPosts = (pt: Point2D): [PostSpec, number, PostSpec | null, number] => {
+      const cx = Math.floor(pt.x / postCellSize);
+      const cy = Math.floor(pt.y / postCellSize);
+      let best1: PostSpec | null = null;
+      let d1Sq = Infinity;
+      let best2: PostSpec | null = null;
+      let d2Sq = Infinity;
+
+      const scanRadius = (rad: number) => {
+        for (let dx = -rad; dx <= rad; dx++) {
+          for (let dy = -rad; dy <= rad; dy++) {
+            const bucket = postBuckets.get(`${cx + dx},${cy + dy}`);
+            if (!bucket) continue;
+            for (let i = 0; i < bucket.length; i++) {
+              const p = bucket[i];
+              const dSq = (p.pos.x - pt.x) * (p.pos.x - pt.x) + (p.pos.y - pt.y) * (p.pos.y - pt.y);
+              if (dSq < d1Sq) {
+                best2 = best1;
+                d2Sq = d1Sq;
+                best1 = p;
+                d1Sq = dSq;
+              } else if (dSq < d2Sq) {
+                best2 = p;
+                d2Sq = dSq;
+              }
+            }
+          }
+        }
+      };
+
+      scanRadius(1);
+      if (!best1) {
+        // Respaldo exacto si la celda local estaba vacía
+        for (let i = 0; i < posts.length; i++) {
+          const p = posts[i];
+          const dSq = (p.pos.x - pt.x) * (p.pos.x - pt.x) + (p.pos.y - pt.y) * (p.pos.y - pt.y);
+          if (dSq < d1Sq) {
+            best2 = best1;
+            d2Sq = d1Sq;
+            best1 = p;
+            d1Sq = dSq;
+          } else if (dSq < d2Sq) {
+            best2 = p;
+            d2Sq = dSq;
+          }
+        }
+      }
+
+      return [best1 ?? posts[0], Math.sqrt(d1Sq), best2, Math.sqrt(d2Sq)];
+    };
+
     for (let x = bounds.minX + sampleStep * 0.5; x <= bounds.maxX; x += sampleStep) {
       for (let y = bounds.minY + sampleStep * 0.5; y <= bounds.maxY; y += sampleStep) {
         const pt = { x, y };
         if (!isPointInPolygon(pt, polygon)) continue;
-
-        let nearestPost = posts[0];
-        let minD = Infinity;
-        for (const post of posts) {
-          const d = (post.pos.x - x) * (post.pos.x - x) + (post.pos.y - y) * (post.pos.y - y);
-          if (d < minD) {
-            minD = d;
-            nearestPost = post;
-          }
-        }
+        const [nearestPost] = findNearestPosts(pt);
         nearestPost.tributaryAreaM2 += cellArea;
       }
     }
@@ -690,38 +760,75 @@ export function computeTrellisStructure(
       post.loadKg = post.tributaryAreaM2 * 0.45;
     }
 
-    // Distribuir peso húmedo de cada planta activa hacia los postes de soporte y tramos de alambre
+    // Índice espacial de tramos de alambre principal para asignación O(1) de carga de cada planta
     const rowPrimarySpans = primaryWires.filter((w) => w.kind === 'primary_wire');
     const loadBearingSpans = rowPrimarySpans.length > 0 ? rowPrimarySpans : primaryWires;
+    const spanCellSize = Math.max(config.interiorMaxSpanM, 5.0);
+    const spanBuckets = new Map<string, WireSpan[]>();
+    for (const sp of loadBearingSpans) {
+      const minCx = Math.floor(Math.min(sp.from.x, sp.to.x) / spanCellSize);
+      const maxCx = Math.floor(Math.max(sp.from.x, sp.to.x) / spanCellSize);
+      const minCy = Math.floor(Math.min(sp.from.y, sp.to.y) / spanCellSize);
+      const maxCy = Math.floor(Math.max(sp.from.y, sp.to.y) / spanCellSize);
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const k = `${cx},${cy}`;
+          let list = spanBuckets.get(k);
+          if (!list) {
+            list = [];
+            spanBuckets.set(k, list);
+          }
+          list.push(sp);
+        }
+      }
+    }
 
     for (const plant of activePlants) {
-      // a) Asignar carga de la planta al tramo de alambre principal más cercano
+      // a) Asignar carga de la planta al tramo de alambre principal más cercano (O(1) local)
       if (loadBearingSpans.length > 0) {
-        let bestSpan = loadBearingSpans[0];
+        const cx = Math.floor(plant.pos.x / spanCellSize);
+        const cy = Math.floor(plant.pos.y / spanCellSize);
+        let bestSpan: WireSpan | null = null;
         let minSegD = Infinity;
-        for (const sp of loadBearingSpans) {
-          const d = distancePointToSegment(plant.pos, sp.from, sp.to);
-          if (d < minSegD) {
-            minSegD = d;
-            bestSpan = sp;
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            const bucket = spanBuckets.get(`${cx + dx},${cy + dy}`);
+            if (!bucket) continue;
+            for (let i = 0; i < bucket.length; i++) {
+              const sp = bucket[i];
+              const d = distancePointToSegment(plant.pos, sp.from, sp.to);
+              if (d < minSegD) {
+                minSegD = d;
+                bestSpan = sp;
+              }
+            }
           }
         }
-        bestSpan.carriedLoadKg += config.plantWeightKg;
+        if (!bestSpan) {
+          for (let i = 0; i < loadBearingSpans.length; i++) {
+            const sp = loadBearingSpans[i];
+            const d = distancePointToSegment(plant.pos, sp.from, sp.to);
+            if (d < minSegD) {
+              minSegD = d;
+              bestSpan = sp;
+            }
+          }
+        }
+        if (bestSpan) {
+          bestSpan.carriedLoadKg += config.plantWeightKg;
+        }
       }
 
-      // b) Asignar carga vertical tributaria a los 2 postes más cercanos (ponderado inverso a distancia)
-      const scored = posts
-        .map((post) => ({ post, dist: distance2D(plant.pos, post.pos) }))
-        .sort((a, b) => a.dist - b.dist);
-
-      if (scored.length === 1) {
-        scored[0].post.loadKg += config.plantWeightKg;
-      } else if (scored.length >= 2) {
-        const w0 = 1 / (scored[0].dist + 0.35);
-        const w1 = 1 / (scored[1].dist + 0.35);
+      // b) Asignar carga vertical tributaria a los 2 postes más cercanos
+      const [p1, d1, p2, d2] = findNearestPosts(plant.pos);
+      if (!p2) {
+        p1.loadKg += config.plantWeightKg;
+      } else {
+        const w0 = 1 / (d1 + 0.35);
+        const w1 = 1 / (d2 + 0.35);
         const wSum = w0 + w1;
-        scored[0].post.loadKg += config.plantWeightKg * (w0 / wSum);
-        scored[1].post.loadKg += config.plantWeightKg * (w1 / wSum);
+        p1.loadKg += config.plantWeightKg * (w0 / wSum);
+        p2.loadKg += config.plantWeightKg * (w1 / wSum);
       }
     }
   }
@@ -777,16 +884,21 @@ export function computeTrellisStructure(
     }
   }
 
-  // Estimar tensión en cada tensor/viento según las cargas de cables que convergen al poste
+  // Estimar tensión en cada tensor/viento en O(1) usando índice por poste
+  const maxTensionByPostId = new Map<string, number>();
+  for (const w of primaryWires) {
+    if (w.fromPostId) {
+      const prev = maxTensionByPostId.get(w.fromPostId) ?? 0;
+      if (w.estimatedTensionKgf > prev) maxTensionByPostId.set(w.fromPostId, w.estimatedTensionKgf);
+    }
+    if (w.toPostId) {
+      const prev = maxTensionByPostId.get(w.toPostId) ?? 0;
+      if (w.estimatedTensionKgf > prev) maxTensionByPostId.set(w.toPostId, w.estimatedTensionKgf);
+    }
+  }
+  const cosAngle = config.guyWireOffsetM / (guyCableLen || 1);
   for (const anc of anchors) {
-    const connectedSpans = primaryWires.filter(
-      (w) => w.fromPostId === anc.postId || w.toPostId === anc.postId,
-    );
-    const maxConnTension = connectedSpans.reduce(
-      (acc, w) => Math.max(acc, w.estimatedTensionKgf),
-      45,
-    );
-    const cosAngle = config.guyWireOffsetM / (guyCableLen || 1);
+    const maxConnTension = Math.max(45, maxTensionByPostId.get(anc.postId) ?? 45);
     anc.tensionKgf = Number((maxConnTension / Math.max(0.45, cosAngle)).toFixed(0));
   }
 

@@ -217,7 +217,9 @@ function generateCandidateSlots(
     y: u * uy + v * vy,
   });
 
-  const phaseSteps = 5;
+  // En parcelas enormes (> 800 m²) usar menos fases (2x2) para mantener cálculo instantáneo
+  const approxArea = polygonArea(polygon);
+  const phaseSteps = approxArea > 5000 ? 2 : approxArea > 1200 ? 3 : 5;
   let bestSlots: RawSlot[] = [];
   let bestExcluded = 0;
   let bestScore = -Infinity;
@@ -290,13 +292,70 @@ function generateCandidateSlots(
 }
 
 /**
- * Calcula la distancia mínima entre pares en una lista de posiciones.
+ * Índice espacial 2D en rejilla para consultas O(1) amortizadas de vecinos (soporta >10.000 plantas).
  */
-function computeMinPairDistance(points: Point2D[]): number {
+class SpatialHashGrid<T extends { pos: Point2D }> {
+  private readonly cellSize: number;
+  private readonly cells = new Map<string, T[]>();
+
+  constructor(cellSize: number) {
+    this.cellSize = Math.max(0.5, cellSize);
+  }
+
+  private key(cx: number, cy: number): string {
+    return `${cx},${cy}`;
+  }
+
+  insert(item: T): void {
+    const cx = Math.floor(item.pos.x / this.cellSize);
+    const cy = Math.floor(item.pos.y / this.cellSize);
+    const k = this.key(cx, cy);
+    let bucket = this.cells.get(k);
+    if (!bucket) {
+      bucket = [];
+      this.cells.set(k, bucket);
+    }
+    bucket.push(item);
+  }
+
+  queryRadius(point: Point2D, radius: number): T[] {
+    const cx = Math.floor(point.x / this.cellSize);
+    const cy = Math.floor(point.y / this.cellSize);
+    const span = Math.ceil(radius / this.cellSize);
+    const result: T[] = [];
+    for (let dx = -span; dx <= span; dx++) {
+      for (let dy = -span; dy <= span; dy++) {
+        const bucket = this.cells.get(this.key(cx + dx, cy + dy));
+        if (bucket) {
+          for (let i = 0; i < bucket.length; i++) {
+            result.push(bucket[i]);
+          }
+        }
+      }
+    }
+    return result;
+  }
+}
+
+/**
+ * Calcula la distancia mínima entre pares en una lista de posiciones usando hash espacial O(N).
+ */
+function computeMinPairDistance(points: Point2D[], approxSpacingM: number): number {
+  if (points.length < 2) return 0;
+  const searchR = Math.max(approxSpacingM * 1.5, 3.0);
+  const grid = new SpatialHashGrid<{ idx: number; pos: Point2D }>(searchR);
+  for (let i = 0; i < points.length; i++) {
+    grid.insert({ idx: i, pos: points[i] });
+  }
+
   let minD = Infinity;
   for (let i = 0; i < points.length; i++) {
-    for (let j = i + 1; j < points.length; j++) {
-      const d = distance2D(points[i], points[j]);
+    const p = points[i];
+    const neighbors = grid.queryRadius(p, searchR);
+    for (let k = 0; k < neighbors.length; k++) {
+      const nb = neighbors[k];
+      if (nb.idx <= i) continue;
+      const d = distance2D(p, nb.pos);
       if (d < minD) minD = d;
     }
   }
@@ -345,7 +404,10 @@ export function solveTargetPlantCountPreset(
       rowSpacingM: s,
       pattern: 'grid',
       count: gridSlots.length,
-      minNeighborDistM: computeMinPairDistance(gridSlots.map((sl) => sl.pos)),
+      minNeighborDistM: computeMinPairDistance(
+        gridSlots.map((sl) => sl.pos),
+        s,
+      ),
     });
 
     const triRow = Number((s * 0.866).toFixed(2));
@@ -363,7 +425,10 @@ export function solveTargetPlantCountPreset(
       rowSpacingM: triRow,
       pattern: 'staggered',
       count: triSlots.length,
-      minNeighborDistM: computeMinPairDistance(triSlots.map((sl) => sl.pos)),
+      minNeighborDistM: computeMinPairDistance(
+        triSlots.map((sl) => sl.pos),
+        s,
+      ),
     });
 
     const stagEqSlots = generateCandidateSlots(
@@ -380,7 +445,10 @@ export function solveTargetPlantCountPreset(
       rowSpacingM: s,
       pattern: 'staggered',
       count: stagEqSlots.length,
-      minNeighborDistM: computeMinPairDistance(stagEqSlots.map((sl) => sl.pos)),
+      minNeighborDistM: computeMinPairDistance(
+        stagEqSlots.map((sl) => sl.pos),
+        s,
+      ),
     });
   }
 
@@ -540,47 +608,62 @@ export function computePlantingLayout(
     };
   });
 
-  // Análisis de distancias y alertas de solapamiento (< 2.3 m) solo entre plantas activas
+  // Análisis O(N) con Spatial Hash Grid para distancias y alertas de solapamiento (< 2.3 m)
   const activePlants = plants.filter((p) => p.active);
   const overlaps: OverlapPair[] = [];
   let globalMinDist: number | null = null;
 
-  for (let i = 0; i < activePlants.length; i++) {
-    const a = activePlants[i];
-    for (let j = i + 1; j < activePlants.length; j++) {
-      const b = activePlants[j];
-      const dist = distance2D(a.pos, b.pos);
+  if (activePlants.length >= 2) {
+    const queryRadius = Math.max(
+      OVERLAP_WARNING_THRESHOLD_M + 0.5,
+      Math.max(resolved.plantSpacingM, resolved.rowSpacingM) * 1.45,
+    );
+    const spatialGrid = new SpatialHashGrid<{ idx: number; node: PlantNode; pos: Point2D }>(
+      queryRadius,
+    );
+    for (let i = 0; i < activePlants.length; i++) {
+      spatialGrid.insert({ idx: i, node: activePlants[i], pos: activePlants[i].pos });
+    }
 
-      if (globalMinDist === null || dist < globalMinDist) {
-        globalMinDist = dist;
-      }
-      if (a.nearestNeighborDistM === null || dist < a.nearestNeighborDistM) {
-        a.nearestNeighborDistM = dist;
-      }
-      if (b.nearestNeighborDistM === null || dist < b.nearestNeighborDistM) {
-        b.nearestNeighborDistM = dist;
-      }
+    for (let i = 0; i < activePlants.length; i++) {
+      const a = activePlants[i];
+      const candidates = spatialGrid.queryRadius(a.pos, queryRadius);
+      for (let k = 0; k < candidates.length; k++) {
+        const cand = candidates[k];
+        if (cand.idx <= i) continue;
+        const b = cand.node;
+        const dist = distance2D(a.pos, b.pos);
 
-      if (dist < OVERLAP_WARNING_THRESHOLD_M) {
-        const severity: Exclude<OverlapSeverity, 'none'> =
-          dist < OVERLAP_DANGER_THRESHOLD_M ? 'danger' : 'warning';
-        overlaps.push({
-          plantAKey: a.slotKey,
-          plantBKey: b.slotKey,
-          codeA: a.code,
-          codeB: b.code,
-          posA: a.pos,
-          posB: b.pos,
-          distanceM: dist,
-          severity,
-        });
-
-        // Escalar severidad en ambos nodos (danger prevalece sobre warning)
-        if (severity === 'danger' || a.overlapSeverity === 'none') {
-          a.overlapSeverity = severity;
+        if (globalMinDist === null || dist < globalMinDist) {
+          globalMinDist = dist;
         }
-        if (severity === 'danger' || b.overlapSeverity === 'none') {
-          b.overlapSeverity = severity;
+        if (a.nearestNeighborDistM === null || dist < a.nearestNeighborDistM) {
+          a.nearestNeighborDistM = dist;
+        }
+        if (b.nearestNeighborDistM === null || dist < b.nearestNeighborDistM) {
+          b.nearestNeighborDistM = dist;
+        }
+
+        if (dist < OVERLAP_WARNING_THRESHOLD_M) {
+          const severity: Exclude<OverlapSeverity, 'none'> =
+            dist < OVERLAP_DANGER_THRESHOLD_M ? 'danger' : 'warning';
+          overlaps.push({
+            plantAKey: a.slotKey,
+            plantBKey: b.slotKey,
+            codeA: a.code,
+            codeB: b.code,
+            posA: a.pos,
+            posB: b.pos,
+            distanceM: dist,
+            severity,
+          });
+
+          if (severity === 'danger' || a.overlapSeverity === 'none') {
+            a.overlapSeverity = severity;
+          }
+          if (severity === 'danger' || b.overlapSeverity === 'none') {
+            b.overlapSeverity = severity;
+          }
         }
       }
     }

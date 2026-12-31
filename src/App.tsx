@@ -19,7 +19,6 @@ import {
   adjustEdgeLength,
   assessRowErosionRisk,
   computePolygonMetrics,
-  computeSolarExposureSummary,
   computeSolarPosition,
   createLocalFrame,
   gpsToLocal,
@@ -39,16 +38,15 @@ import {
 } from './geo';
 import {
   DEFAULT_PLANTING_CONFIG,
-  computePlantingLayout,
   type PlantOverrideMap,
   type PlantingConfig,
 } from './layout';
 import {
   DEFAULT_STRUCTURE_CONFIG,
   computeBillOfMaterials,
-  computeTrellisStructure,
   type StructureConfig,
 } from './structure';
+import { useAgroComputeWorker } from './workers/useAgroComputeWorker';
 
 interface SavedProjectConfig {
   schemaVersion: number;
@@ -221,20 +219,19 @@ export function App() {
     [effectiveLocalPoints, frame],
   );
 
-  const plantingLayout = useMemo(
-    () => computePlantingLayout(effectiveLocalPoints, plantingConfig, plantOverrides, obstacles),
-    [effectiveLocalPoints, obstacles, plantOverrides, plantingConfig],
-  );
-
-  const structure = useMemo(
-    () =>
-      computeTrellisStructure(effectiveLocalPoints, plantingLayout, structureConfig, {
-        obstacles,
-        slope: slopeConfig,
-        frame,
-      }),
-    [effectiveLocalPoints, frame, obstacles, plantingLayout, slopeConfig, structureConfig],
-  );
+  // Cálculos pesados delegados al Web Worker (soporta >10.000 plantas sin congelar sliders)
+  const { plantingLayout, structure, solarExposure, isComputing, lastComputeMs } =
+    useAgroComputeWorker({
+      polygon: effectiveLocalPoints,
+      centroid: metrics.centroid,
+      frame,
+      plantingConfig,
+      plantOverrides,
+      structureConfig,
+      obstacles,
+      slopeConfig,
+      season: solarConfig.season,
+    });
 
   const erosion = useMemo(
     () => assessRowErosionRisk(plantingLayout.resolved.rowAngleDeg, frame, slopeConfig),
@@ -244,19 +241,6 @@ export function App() {
   const solarPos = useMemo(
     () => computeSolarPosition(solarConfig, frame),
     [frame, solarConfig],
-  );
-
-  const solarExposure = useMemo(
-    () =>
-      computeSolarExposureSummary(
-        effectiveLocalPoints,
-        metrics.centroid,
-        frame,
-        slopeConfig,
-        obstacles,
-        solarConfig.season,
-      ),
-    [effectiveLocalPoints, frame, metrics.centroid, obstacles, slopeConfig, solarConfig.season],
   );
 
   const selectedPlant = useMemo(
@@ -796,6 +780,8 @@ export function App() {
                   satAlignment={satAlignment}
                   selectedPostId={selectedPostId}
                   onSelectPost={handleSelectPost}
+                  isComputingWorker={isComputing}
+                  lastComputeMs={lastComputeMs}
                 />
               </div>
             )}
