@@ -11,8 +11,22 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Sun,
 } from 'lucide-react';
-import type { PlotVertex, Point2D, PolygonMetrics } from '../geo';
+import {
+  formatSolarHour,
+  getMaxTerrainElevation,
+  getRoofElevation,
+  getTerrainElevation,
+  type LocalFrame,
+  type PlotVertex,
+  type Point2D,
+  type PolygonMetrics,
+  type SolarConfig,
+  type SolarPositionResult,
+  type TerrainObstacle,
+  type TerrainSlopeConfig,
+} from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
 import type {
   GuyWireAnchor,
@@ -26,15 +40,17 @@ export type CameraMode3D = 'orbit' | 'walk';
 interface TrellisScene3DProps {
   vertices: PlotVertex[];
   metrics: PolygonMetrics;
+  frame: LocalFrame;
   plantingLayout: PlantingLayoutResult;
   structure: TrellisStructureSummary;
+  slopeConfig: TerrainSlopeConfig;
+  obstacles: TerrainObstacle[];
+  solarConfig: SolarConfig;
+  solarPos: SolarPositionResult;
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
 }
 
-/**
- * Crea un segmento cilíndrico 3D entre dos puntos `start` y `end` en coordenadas Three.js.
- */
 function CylinderSegment({
   start,
   end,
@@ -80,63 +96,94 @@ function CylinderSegment({
 }
 
 /**
- * Suelo del lote proyectado exactamente desde los vértices del polígono local (x, y) -> (x, 0, y).
+ * Terreno inclinado real: tanto la pradera de Sotará como el polígono del lote
+ * siguen exactamente la pendiente en grados y dirección de caída del agua.
  */
 function PlotTerrainMesh({
   vertices,
+  centroid,
+  frame,
+  slopeConfig,
   showUnderground,
 }: {
   vertices: PlotVertex[];
+  centroid: Point2D;
+  frame: LocalFrame;
+  slopeConfig: TerrainSlopeConfig;
   showUnderground: boolean;
 }) {
-  const geometry = useMemo(() => {
-    if (vertices.length < 3) return null;
-    const shape = new THREE.Shape();
-    shape.moveTo(vertices[0].pos.x, -vertices[0].pos.y);
-    for (let i = 1; i < vertices.length; i++) {
-      shape.lineTo(vertices[i].pos.x, -vertices[i].pos.y);
+  const { plotGeo, meadowGeo } = useMemo(() => {
+    // 1. Malla del lote exacto
+    let pGeo: THREE.BufferGeometry | null = null;
+    if (vertices.length >= 3) {
+      const shape = new THREE.Shape();
+      shape.moveTo(vertices[0].pos.x, -vertices[0].pos.y);
+      for (let i = 1; i < vertices.length; i++) {
+        shape.lineTo(vertices[i].pos.x, -vertices[i].pos.y);
+      }
+      shape.closePath();
+      const sg = new THREE.ShapeGeometry(shape, 4);
+      sg.rotateX(-Math.PI / 2);
+      const posAttr = sg.attributes.position;
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vz = posAttr.getZ(i);
+        const elev = getTerrainElevation({ x: vx, y: vz }, centroid, frame, slopeConfig);
+        posAttr.setY(i, elev);
+      }
+      posAttr.needsUpdate = true;
+      sg.computeVertexNormals();
+      pGeo = sg;
     }
-    shape.closePath();
-    return new THREE.ShapeGeometry(shape);
-  }, [vertices]);
+
+    // 2. Ladera exterior de Sotará inclinada en el mismo plano
+    const mGeo = new THREE.PlaneGeometry(160, 160, 24, 24);
+    mGeo.rotateX(-Math.PI / 2);
+    const mPos = mGeo.attributes.position;
+    for (let i = 0; i < mPos.count; i++) {
+      const vx = mPos.getX(i) + centroid.x;
+      const vz = mPos.getZ(i) + centroid.y;
+      const elev = getTerrainElevation({ x: vx, y: vz }, centroid, frame, slopeConfig) - 0.045;
+      mPos.setXYZ(i, vx, elev, vz);
+    }
+    mPos.needsUpdate = true;
+    mGeo.computeVertexNormals();
+
+    return { plotGeo: pGeo, meadowGeo: mGeo };
+  }, [centroid, frame, slopeConfig, vertices]);
 
   useEffect(() => {
     return () => {
-      geometry?.dispose();
+      plotGeo?.dispose();
+      meadowGeo.dispose();
     };
-  }, [geometry]);
-
-  if (!geometry) return null;
+  }, [meadowGeo, plotGeo]);
 
   return (
     <group>
-      {/* Pradera exterior de Sotará */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[14, -0.04, 8]} receiveShadow>
-        <planeGeometry args={[180, 180]} />
+      <mesh geometry={meadowGeo} receiveShadow>
         <meshStandardMaterial
           color="#6d9258"
           roughness={0.95}
           transparent={showUnderground}
-          opacity={showUnderground ? 0.35 : 1}
+          opacity={showUnderground ? 0.32 : 1}
         />
       </mesh>
 
-      {/* Terreno labrado del lote exacto */}
-      <mesh geometry={geometry} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-        <meshStandardMaterial
-          color="#6b5139"
-          roughness={0.92}
-          transparent={showUnderground}
-          opacity={showUnderground ? 0.45 : 1}
-        />
-      </mesh>
+      {plotGeo && (
+        <mesh geometry={plotGeo} receiveShadow>
+          <meshStandardMaterial
+            color="#6b5139"
+            roughness={0.92}
+            transparent={showUnderground}
+            opacity={showUnderground ? 0.45 : 1}
+          />
+        </mesh>
+      )}
     </group>
   );
 }
 
-/**
- * Etiqueta WebGL nativa en sprite (evita portales DOM secundarios en React 19).
- */
 function PostLabelSprite({
   text,
   bgColor,
@@ -180,9 +227,6 @@ function PostLabelSprite({
   );
 }
 
-/**
- * Poste estructural con profundidad de enterrado real y alerta visual si está sobrecargado.
- */
 function PostMesh({
   post,
   isSelected,
@@ -196,9 +240,9 @@ function PostMesh({
 }) {
   const isHeavy = post.role === 'corner' || post.role === 'header';
   const radius = isHeavy ? 0.082 : post.role === 'perimeter' ? 0.066 : 0.056;
-  const topCapY = post.heightM + 0.08;
-  const bottomY = -post.embedDepthM;
-  const totalHeight = topCapY - bottomY;
+  const topCapY = post.roofY + 0.08;
+  const bottomY = post.groundY - post.embedDepthM;
+  const totalHeight = Math.max(0.5, topCapY - bottomY);
   const centerY = (topCapY + bottomY) * 0.5;
 
   const baseColor =
@@ -218,7 +262,6 @@ function PostMesh({
         onSelect(post.id);
       }}
     >
-      {/* Cuerpo completo del poste (incluye tramo enterrado) */}
       <mesh position={[0, centerY, 0]} castShadow receiveShadow>
         <cylinderGeometry args={[radius * 0.92, radius, totalHeight, 10]} />
         <meshStandardMaterial
@@ -229,15 +272,13 @@ function PostMesh({
         />
       </mesh>
 
-      {/* Base a ras de tierra / compactado */}
-      <mesh position={[0, 0.02, 0]} receiveShadow>
-        <cylinderGeometry args={[radius * 1.45, radius * 1.65, 0.04, 12]} />
+      <mesh position={[0, post.groundY + 0.02, 0]} receiveShadow>
+        <cylinderGeometry args={[radius * 1.45, radius * 1.65, 0.05, 12]} />
         <meshStandardMaterial color="#4a3828" roughness={0.95} />
       </mesh>
 
-      {/* Aro de alerta crítica o selección en la parte superior */}
       {(post.status === 'critical' || post.status === 'warning' || isSelected) && (
-        <mesh position={[0, post.heightM + 0.05, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <mesh position={[0, post.roofY + 0.05, 0]} rotation={[Math.PI / 2, 0, 0]}>
           <torusGeometry args={[radius + 0.09, 0.024, 10, 20]} />
           <meshStandardMaterial
             color={
@@ -253,7 +294,6 @@ function PostMesh({
         </mesh>
       )}
 
-      {/* Etiqueta WebGL para esquineros, seleccionados o postes críticos */}
       {showLabels && (post.role === 'corner' || post.status === 'critical' || isSelected) && (
         <PostLabelSprite
           text={`${post.id} · ${post.loadKg.toFixed(0)}kg`}
@@ -271,27 +311,25 @@ function PostMesh({
   );
 }
 
-/**
- * Tensor / viento diagonal desde la cabeza del poste hasta el anclaje (muerto) en el suelo.
- */
 function GuyWireMesh({
   anchor,
-  canopyHeightM,
+  postRoofY,
+  anchorGroundY,
 }: {
   anchor: GuyWireAnchor;
-  canopyHeightM: number;
+  postRoofY: number;
+  anchorGroundY: number;
 }) {
-  const attachY = Math.max(1.5, canopyHeightM - 0.12);
+  const attachY = postRoofY - 0.12;
   return (
     <group>
       <CylinderSegment
         start={[anchor.postPos.x, attachY, anchor.postPos.y]}
-        end={[anchor.anchorPos.x, 0.05, anchor.anchorPos.y]}
+        end={[anchor.anchorPos.x, anchorGroundY + 0.05, anchor.anchorPos.y]}
         radius={0.011}
         color="#334155"
       />
-      {/* Anclaje / muerto semienterrado */}
-      <mesh position={[anchor.anchorPos.x, 0.06, anchor.anchorPos.y]} castShadow>
+      <mesh position={[anchor.anchorPos.x, anchorGroundY + 0.06, anchor.anchorPos.y]} castShadow>
         <boxGeometry args={[0.18, 0.14, 0.18]} />
         <meshStandardMaterial color="#64748b" roughness={0.9} />
       </mesh>
@@ -299,29 +337,29 @@ function GuyWireMesh({
   );
 }
 
-/**
- * Alambre principal calibre 12. Si el tramo es crítico, se dibuja en rojo con flecha/pandeo visible.
- */
 function PrimaryWireMesh({
   span,
-  canopyHeightM,
+  fromRoofY,
+  toRoofY,
 }: {
   span: WireSpan;
-  canopyHeightM: number;
+  fromRoofY: number;
+  toRoofY: number;
 }) {
   const isCritical = span.status === 'critical';
   const isWarning = span.status === 'warning';
 
   if (isCritical) {
-    // Mostrar pandeo visual en rojo (4 sub-segmentos parabólicos) para destacar sobrecarga/vano largo
     const segments = 4;
     const sagM = 0.16;
     const parts: { a: [number, number, number]; b: [number, number, number] }[] = [];
     for (let i = 0; i < segments; i++) {
       const t0 = i / segments;
       const t1 = (i + 1) / segments;
-      const y0 = canopyHeightM - 4 * sagM * t0 * (1 - t0);
-      const y1 = canopyHeightM - 4 * sagM * t1 * (1 - t1);
+      const baseY0 = fromRoofY + (toRoofY - fromRoofY) * t0;
+      const baseY1 = fromRoofY + (toRoofY - fromRoofY) * t1;
+      const y0 = baseY0 - 4 * sagM * t0 * (1 - t0);
+      const y1 = baseY1 - 4 * sagM * t1 * (1 - t1);
       parts.push({
         a: [
           span.from.x + (span.to.x - span.from.x) * t0,
@@ -355,8 +393,8 @@ function PrimaryWireMesh({
 
   return (
     <CylinderSegment
-      start={[span.from.x, canopyHeightM, span.from.y]}
-      end={[span.to.x, canopyHeightM, span.to.y]}
+      start={[span.from.x, fromRoofY, span.from.y]}
+      end={[span.to.x, toRoofY, span.to.y]}
       radius={span.kind === 'perimeter_cable' ? 0.015 : 0.012}
       color={isWarning ? '#f59e0b' : '#475569'}
       emissive={isWarning ? '#d97706' : '#000000'}
@@ -365,34 +403,30 @@ function PrimaryWireMesh({
   );
 }
 
-/**
- * Malla secundaria calibre 14/16 formando el techo cada 60 cm (un solo BufferGeometry para 60 FPS).
- */
 function SecondaryRoofMesh({
   wires,
-  canopyHeightM,
+  getRoofYAt,
 }: {
   wires: WireSpan[];
-  canopyHeightM: number;
+  getRoofYAt: (p: Point2D) => number;
 }) {
   const geometry = useMemo(() => {
     const geom = new THREE.BufferGeometry();
     const positions = new Float32Array(wires.length * 6);
-    const y = canopyHeightM + 0.012;
 
     wires.forEach((w, idx) => {
       const base = idx * 6;
       positions[base] = w.from.x;
-      positions[base + 1] = y;
+      positions[base + 1] = getRoofYAt(w.from) + 0.012;
       positions[base + 2] = w.from.y;
       positions[base + 3] = w.to.x;
-      positions[base + 4] = y;
+      positions[base + 4] = getRoofYAt(w.to) + 0.012;
       positions[base + 5] = w.to.y;
     });
 
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     return geom;
-  }, [canopyHeightM, wires]);
+  }, [getRoofYAt, wires]);
 
   useEffect(() => {
     return () => {
@@ -409,80 +443,68 @@ function SecondaryRoofMesh({
   );
 }
 
-/**
- * Plántula de maracuyá o granadilla trepando por su guía vertical hasta el techo de alambre,
- * con follaje en el emparrado y frutos colgando debajo.
- */
 function ClimbingPlantMesh({
   plant,
-  canopyHeightM,
+  groundY,
+  roofY,
 }: {
   plant: PlantNode;
-  canopyHeightM: number;
+  groundY: number;
+  roofY: number;
 }) {
   if (!plant.active) return null;
 
+  const spanH = Math.max(1.2, roofY - groundY);
   const isMaracuya = plant.species === 'maracuya';
   const leafColor = isMaracuya ? '#228b3b' : '#2d7a47';
   const canopyAccent = isMaracuya ? '#32a84c' : '#5b4b8a';
   const fruitColor = isMaracuya ? '#facc15' : '#fb923c';
 
   return (
-    <group position={[plant.pos.x, 0, plant.pos.y]}>
-      {/* Tutor / fibra vertical hasta el techo */}
-      <mesh position={[0, canopyHeightM * 0.5, 0]}>
-        <cylinderGeometry args={[0.006, 0.006, canopyHeightM, 5]} />
+    <group position={[plant.pos.x, groundY, plant.pos.y]}>
+      <mesh position={[0, spanH * 0.5, 0]}>
+        <cylinderGeometry args={[0.006, 0.006, spanH, 5]} />
         <meshStandardMaterial color="#d4b483" roughness={0.9} />
       </mesh>
 
-      {/* Tallo trepador verde */}
-      <mesh position={[0.015, canopyHeightM * 0.48, 0.01]} castShadow>
-        <cylinderGeometry args={[0.014, 0.022, canopyHeightM * 0.96, 6]} />
+      <mesh position={[0.015, spanH * 0.48, 0.01]} castShadow>
+        <cylinderGeometry args={[0.014, 0.022, spanH * 0.96, 6]} />
         <meshStandardMaterial color="#3f7d20" roughness={0.85} />
       </mesh>
 
-      {/* Hojas trepando a media altura */}
-      <mesh position={[0.06, canopyHeightM * 0.42, 0.03]} castShadow>
+      <mesh position={[0.06, spanH * 0.42, 0.03]} castShadow>
         <dodecahedronGeometry args={[0.11, 0]} />
         <meshStandardMaterial color={leafColor} roughness={0.8} />
       </mesh>
-      <mesh position={[-0.05, canopyHeightM * 0.68, -0.04]} castShadow>
+      <mesh position={[-0.05, spanH * 0.68, -0.04]} castShadow>
         <dodecahedronGeometry args={[0.13, 0]} />
         <meshStandardMaterial color={leafColor} roughness={0.8} />
       </mesh>
 
-      {/* Copa extendida sobre el techo de alambre */}
-      <mesh position={[0, canopyHeightM + 0.03, 0]} scale={[1, 0.24, 1]} castShadow>
+      <mesh position={[0, spanH + 0.03, 0]} scale={[1, 0.24, 1]} castShadow receiveShadow>
         <dodecahedronGeometry args={[0.92, 1]} />
-        <meshStandardMaterial
-          color={leafColor}
-          roughness={0.85}
-          transparent
-          opacity={0.78}
-        />
+        <meshStandardMaterial color={leafColor} roughness={0.85} transparent opacity={0.82} />
       </mesh>
-      <mesh position={[0.25, canopyHeightM + 0.07, -0.2]} scale={[1, 0.25, 1]}>
+      <mesh position={[0.25, spanH + 0.07, -0.2]} scale={[1, 0.25, 1]}>
         <dodecahedronGeometry args={[0.52, 0]} />
-        <meshStandardMaterial color={canopyAccent} roughness={0.85} transparent opacity={0.72} />
+        <meshStandardMaterial color={canopyAccent} roughness={0.85} transparent opacity={0.75} />
       </mesh>
 
-      {/* Frutos colgando bajo el emparrado */}
-      <mesh position={[0.32, canopyHeightM - 0.14, 0.18]}>
+      <mesh position={[0.32, spanH - 0.14, 0.18]}>
         <sphereGeometry args={[0.055, 8, 8]} />
         <meshStandardMaterial color={fruitColor} roughness={0.35} />
       </mesh>
-      <mesh position={[-0.28, canopyHeightM - 0.16, -0.22]}>
+      <mesh position={[-0.28, spanH - 0.16, -0.22]}>
         <sphereGeometry args={[0.05, 8, 8]} />
         <meshStandardMaterial color={fruitColor} roughness={0.35} />
       </mesh>
-      <mesh position={[0.08, canopyHeightM - 0.15, -0.34]}>
+      <mesh position={[0.08, spanH - 0.15, -0.34]}>
         <sphereGeometry args={[0.052, 8, 8]} />
         <meshStandardMaterial color={fruitColor} roughness={0.35} />
       </mesh>
 
-      {/* Aro de alerta en el suelo si hay riesgo de sombra/hongos (< 2.3 m) */}
       {plant.overlapSeverity !== 'none' && (
-        <mesh position={[0, 0.025, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <mesh position={[0, 0.04, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[0.26, 0.34, 20]} />
           <meshBasicMaterial
             color={plant.overlapSeverity === 'danger' ? '#dc2626' : '#f59e0b'}
@@ -495,17 +517,75 @@ function ClimbingPlantMesh({
 }
 
 /**
- * Controlador de cámara en primera persona caminando por los pasillos entre surcos.
- * Soporta teclado (WASD / flechas), arrastrar el ratón para mirar alrededor y recorrido automático.
+ * Obstáculo real en 3D (árbol con sombra solar real, piedra o zona húmeda).
  */
+function ObstacleMesh3D({
+  obstacle,
+  groundY,
+}: {
+  obstacle: TerrainObstacle;
+  groundY: number;
+}) {
+  if (obstacle.kind === 'tree') {
+    const trunkH = Math.max(2.2, obstacle.heightM * 0.55);
+    const crownR = Math.max(1.0, obstacle.radiusM * 0.95);
+    return (
+      <group position={[obstacle.pos.x, groundY, obstacle.pos.y]}>
+        <mesh position={[0, trunkH * 0.5, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.14, 0.22, trunkH, 8]} />
+          <meshStandardMaterial color="#5c3a21" roughness={0.95} />
+        </mesh>
+        <mesh position={[0, trunkH + crownR * 0.65, 0]} castShadow receiveShadow>
+          <dodecahedronGeometry args={[crownR, 1]} />
+          <meshStandardMaterial color="#166534" roughness={0.85} />
+        </mesh>
+        <mesh position={[crownR * 0.45, trunkH + crownR * 0.35, -crownR * 0.3]} castShadow>
+          <dodecahedronGeometry args={[crownR * 0.65, 1]} />
+          <meshStandardMaterial color="#15803d" roughness={0.85} />
+        </mesh>
+      </group>
+    );
+  }
+
+  if (obstacle.kind === 'rock') {
+    const rockR = Math.max(0.45, obstacle.radiusM * 0.72);
+    return (
+      <group position={[obstacle.pos.x, groundY, obstacle.pos.y]}>
+        <mesh position={[0, rockR * 0.38, 0]} scale={[1.15, 0.65, 0.95]} castShadow receiveShadow>
+          <dodecahedronGeometry args={[rockR, 0]} />
+          <meshStandardMaterial color="#64748b" roughness={0.92} />
+        </mesh>
+      </group>
+    );
+  }
+
+  // Zona húmeda / encharcamiento
+  return (
+    <group position={[obstacle.pos.x, groundY + 0.03, obstacle.pos.y]}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <circleGeometry args={[obstacle.radiusM, 24]} />
+        <meshStandardMaterial
+          color="#0284c7"
+          roughness={0.18}
+          metalness={0.25}
+          transparent
+          opacity={0.58}
+        />
+      </mesh>
+    </group>
+  );
+}
+
 function FirstPersonAisleController({
   aisleStart,
   aisleEnd,
   autoWalk,
+  getGroundYAt,
 }: {
   aisleStart: Point2D;
   aisleEnd: Point2D;
   autoWalk: boolean;
+  getGroundYAt: (p: Point2D) => number;
 }) {
   const { camera, gl } = useThree();
   const keysRef = useRef<Record<string, boolean>>({});
@@ -516,16 +596,16 @@ function FirstPersonAisleController({
   const autoProgressRef = useRef(0);
   const autoDirRef = useRef(1);
 
-  // Ubicar cámara al inicio del pasillo seleccionado mirando a lo largo del surco
   useEffect(() => {
     const dx = aisleEnd.x - aisleStart.x;
     const dz = aisleEnd.y - aisleStart.y;
-    camera.position.set(aisleStart.x, 1.62, aisleStart.y);
+    const startElev = getGroundYAt(aisleStart);
+    camera.position.set(aisleStart.x, startElev + 1.62, aisleStart.y);
     yawRef.current = Math.atan2(-dx, -dz);
     pitchRef.current = 0.08;
     autoProgressRef.current = 0.05;
     autoDirRef.current = 1;
-  }, [aisleEnd.x, aisleEnd.y, aisleStart.x, aisleStart.y, camera]);
+  }, [aisleEnd.x, aisleEnd.y, aisleStart, camera, getGroundYAt]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -573,7 +653,10 @@ function FirstPersonAisleController({
     camera.quaternion.setFromEuler(euler);
 
     if (autoWalk) {
-      const aisleLen = Math.max(2, Math.hypot(aisleEnd.x - aisleStart.x, aisleEnd.y - aisleStart.y));
+      const aisleLen = Math.max(
+        2,
+        Math.hypot(aisleEnd.x - aisleStart.x, aisleEnd.y - aisleStart.y),
+      );
       autoProgressRef.current += (dt * 1.9 * autoDirRef.current) / aisleLen;
       if (autoProgressRef.current >= 0.94) {
         autoProgressRef.current = 0.94;
@@ -583,9 +666,11 @@ function FirstPersonAisleController({
         autoDirRef.current = 1;
       }
       const t = autoProgressRef.current;
-      camera.position.x = aisleStart.x + (aisleEnd.x - aisleStart.x) * t;
-      camera.position.z = aisleStart.y + (aisleEnd.y - aisleStart.y) * t;
-      camera.position.y = 1.62 + Math.sin(t * 28) * 0.025;
+      const nx = aisleStart.x + (aisleEnd.x - aisleStart.x) * t;
+      const nz = aisleStart.y + (aisleEnd.y - aisleStart.y) * t;
+      camera.position.x = nx;
+      camera.position.z = nz;
+      camera.position.y = getGroundYAt({ x: nx, y: nz }) + 1.62 + Math.sin(t * 28) * 0.025;
       return;
     }
 
@@ -598,15 +683,12 @@ function FirstPersonAisleController({
     if (keys.KeyS || keys.ArrowDown) camera.position.addScaledVector(forward, -speed);
     if (keys.KeyD || keys.ArrowRight) camera.position.addScaledVector(right, speed);
     if (keys.KeyA || keys.ArrowLeft) camera.position.addScaledVector(right, -speed);
-    camera.position.y = 1.62;
+    camera.position.y = getGroundYAt({ x: camera.position.x, y: camera.position.z }) + 1.62;
   });
 
   return null;
 }
 
-/**
- * Componente auxiliar para posicionar la cámara orbital en vistas predefinidas.
- */
 function OrbitCameraPresetSync({
   presetKey,
   centroid,
@@ -635,8 +717,13 @@ function OrbitCameraPresetSync({
 export function TrellisScene3D({
   vertices,
   metrics,
+  frame,
   plantingLayout,
   structure,
+  slopeConfig,
+  obstacles,
+  solarConfig,
+  solarPos,
   selectedPostId,
   onSelectPost,
 }: TrellisScene3DProps) {
@@ -647,7 +734,42 @@ export function TrellisScene3D({
   const [autoWalk, setAutoWalk] = useState(false);
   const [aisleIdx, setAisleIdx] = useState(0);
 
-  // Calcular pasillos transitables entre surcos adyacentes para la cámara en primera persona
+  const polygonPts = useMemo(() => vertices.map((v) => v.pos), [vertices]);
+  const maxGroundY = useMemo(
+    () => getMaxTerrainElevation(polygonPts, metrics.centroid, frame, slopeConfig),
+    [frame, metrics.centroid, polygonPts, slopeConfig],
+  );
+
+  const getGroundYAt = useMemo(
+    () => (pt: Point2D) => getTerrainElevation(pt, metrics.centroid, frame, slopeConfig),
+    [frame, metrics.centroid, slopeConfig],
+  );
+
+  const getRoofYAt = useMemo(
+    () => (pt: Point2D) =>
+      getRoofElevation(
+        pt,
+        metrics.centroid,
+        maxGroundY,
+        frame,
+        slopeConfig,
+        structure.config.canopyHeightM,
+      ),
+    [frame, maxGroundY, metrics.centroid, slopeConfig, structure.config.canopyHeightM],
+  );
+
+  // Posición real del sol en la escena 3D según latitud 2.19° N, hora y época
+  const sunDistance = 42;
+  const sunLightPos: [number, number, number] = [
+    metrics.centroid.x + solarPos.sunDir3D.x * sunDistance,
+    Math.max(2.5, solarPos.sunDir3D.y * sunDistance),
+    metrics.centroid.y + solarPos.sunDir3D.z * sunDistance,
+  ];
+  const isLowSun = solarPos.altitudeDeg < 22;
+  const skyColor = isLowSun ? '#fde68a' : '#dbeafe';
+  const sunLightColor = isLowSun ? '#fed7aa' : '#fffbeb';
+  const sunIntensity = solarPos.isDaylight ? (isLowSun ? 1.05 : 1.55) : 0.35;
+
   const aisles = useMemo(() => {
     const rows = plantingLayout.rows;
     const list: { label: string; start: Point2D; end: Point2D }[] = [];
@@ -685,33 +807,56 @@ export function TrellisScene3D({
         camera={{
           fov: 48,
           near: 0.1,
-          far: 220,
+          far: 240,
           position: [metrics.centroid.x - 17, 13, metrics.centroid.y + 21],
         }}
         onPointerMissed={() => onSelectPost(null)}
       >
-        <color attach="background" args={['#dbeafe']} />
-        <fog attach="fog" args={['#dbeafe', 45, 130]} />
+        <color attach="background" args={[skyColor]} />
+        <fog attach="fog" args={[skyColor, 50, 145]} />
 
-        {/* Iluminación natural andina (Sotará, Cauca) */}
-        <ambientLight intensity={0.45} />
-        <hemisphereLight args={['#e0f2fe', '#6b5139', 0.65]} />
+        {/* Iluminación solar astronómica real para Sotará, Cauca (2.19° N) */}
+        <ambientLight intensity={0.34} />
+        <hemisphereLight args={[skyColor, '#6b5139', 0.55]} />
         <directionalLight
-          position={[metrics.centroid.x + 18, 26, metrics.centroid.y - 12]}
-          intensity={1.35}
+          position={sunLightPos}
+          color={sunLightColor}
+          intensity={sunIntensity}
           castShadow
-          shadow-mapSize-width={1024}
-          shadow-mapSize-height={1024}
-          shadow-camera-left={-30}
-          shadow-camera-right={30}
-          shadow-camera-top={30}
-          shadow-camera-bottom={-30}
+          shadow-mapSize-width={2048}
+          shadow-mapSize-height={2048}
+          shadow-bias={-0.0005}
+          shadow-camera-left={-32}
+          shadow-camera-right={32}
+          shadow-camera-top={32}
+          shadow-camera-bottom={-32}
+          shadow-camera-near={1}
+          shadow-camera-far={120}
         />
 
-        {/* Terreno y polígono exacto */}
-        <PlotTerrainMesh vertices={vertices} showUnderground={showUnderground} />
+        {/* Orbe solar visible en el cielo siguiendo la trayectoria real */}
+        {solarPos.isDaylight && (
+          <mesh position={sunLightPos}>
+            <sphereGeometry args={[1.4, 16, 16]} />
+            <meshBasicMaterial color={isLowSun ? '#fb923c' : '#fde047'} />
+          </mesh>
+        )}
 
-        {/* Postes estructurales */}
+        {/* Terreno inclinado real */}
+        <PlotTerrainMesh
+          vertices={vertices}
+          centroid={metrics.centroid}
+          frame={frame}
+          slopeConfig={slopeConfig}
+          showUnderground={showUnderground}
+        />
+
+        {/* Obstáculos reales en 3D (árboles con sombra, piedras, zonas húmedas) */}
+        {obstacles.map((obs) => (
+          <ObstacleMesh3D key={obs.id} obstacle={obs} groundY={getGroundYAt(obs.pos)} />
+        ))}
+
+        {/* Postes estructurales ajustados a la pendiente */}
         {structure.posts.map((post) => (
           <PostMesh
             key={post.id}
@@ -727,7 +872,8 @@ export function TrellisScene3D({
           <GuyWireMesh
             key={anc.id}
             anchor={anc}
-            canopyHeightM={structure.config.canopyHeightM}
+            postRoofY={getRoofYAt(anc.postPos)}
+            anchorGroundY={getGroundYAt(anc.anchorPos)}
           />
         ))}
 
@@ -736,22 +882,21 @@ export function TrellisScene3D({
           <PrimaryWireMesh
             key={span.id}
             span={span}
-            canopyHeightM={structure.config.canopyHeightM}
+            fromRoofY={getRoofYAt(span.from)}
+            toRoofY={getRoofYAt(span.to)}
           />
         ))}
 
         {/* Malla secundaria calibre 14/16 cada 60 cm */}
-        <SecondaryRoofMesh
-          wires={structure.secondaryWires}
-          canopyHeightM={structure.config.canopyHeightM}
-        />
+        <SecondaryRoofMesh wires={structure.secondaryWires} getRoofYAt={getRoofYAt} />
 
-        {/* Plántulas trepando por sus tutores hasta el techo */}
+        {/* Plántulas trepando desde el suelo inclinado hasta el techo */}
         {plantingLayout.plants.map((plant) => (
           <ClimbingPlantMesh
             key={plant.slotKey}
             plant={plant}
-            canopyHeightM={structure.config.canopyHeightM}
+            groundY={getGroundYAt(plant.pos)}
+            roofY={getRoofYAt(plant.pos)}
           />
         ))}
 
@@ -774,11 +919,12 @@ export function TrellisScene3D({
             aisleStart={activeAisle.start}
             aisleEnd={activeAisle.end}
             autoWalk={autoWalk}
+            getGroundYAt={getGroundYAt}
           />
         )}
       </Canvas>
 
-      {/* HUD superior izquierdo: Modo de cámara 3D + alertas críticas */}
+      {/* HUD superior izquierdo: Modo de cámara 3D + indicador solar + alertas */}
       <div className="absolute top-3 left-3 flex flex-col items-start gap-2">
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/94 p-1.5 shadow-sm backdrop-blur-xs">
           <button
@@ -823,7 +969,7 @@ export function TrellisScene3D({
             }`}
           >
             <Eye className="h-3.5 w-3.5" />
-            <span>Enterrado ({structure.config.embedDepthM.toFixed(2)}m)</span>
+            <span>Enterrado</span>
           </button>
 
           <button
@@ -835,6 +981,13 @@ export function TrellisScene3D({
           >
             Etiquetas
           </button>
+
+          <div className="h-4 w-px bg-slate-200" />
+
+          <span className="inline-flex items-center gap-1 px-1.5 font-mono-tabular text-[11px] font-bold text-amber-800">
+            <Sun className="h-3.5 w-3.5 text-amber-500" />
+            {formatSolarHour(solarConfig.hourOfDay)}
+          </span>
         </div>
 
         {structure.stats.hasCriticalAlerts && (
@@ -842,24 +995,26 @@ export function TrellisScene3D({
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
             <span>
               Tramos/postes críticos en rojo ({structure.stats.criticalSpanCount} vanos ·{' '}
-              {structure.stats.criticalPostCount} postes) — agregar poste intermedio
+              {structure.stats.criticalPostCount} postes)
             </span>
           </div>
         )}
       </div>
 
       {/* Controles inferiores de cámara 3D */}
-      <div className="absolute right-3 bottom-3 left-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+      <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex flex-wrap items-center justify-between gap-2">
         <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/90 bg-white/94 px-3 py-1.5 text-[11px] text-slate-600 shadow-xs backdrop-blur-xs">
           {cameraMode === 'orbit' ? (
             <>
               <Compass className="h-3.5 w-3.5 text-emerald-700" />
-              <span>Arrastra para rotar · Rueda para zoom · Clic en poste para ver carga</span>
+              <span>
+                Pendiente {slopeConfig.slopeDeg}° ({slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'}) · Sol {solarPos.altitudeDeg.toFixed(0)}°
+              </span>
             </>
           ) : (
             <>
-              <span className="font-semibold text-emerald-900">1ª Persona (1.62m):</span>
-              <span>WASD / Flechas caminan · Arrastra para mirar el techo</span>
+              <span className="font-semibold text-emerald-900">1ª Persona:</span>
+              <span>WASD / Flechas · Arrastra para mirar</span>
               <div className="h-3.5 w-px bg-slate-200" />
               <select
                 aria-label="Seleccionar pasillo de surcos"

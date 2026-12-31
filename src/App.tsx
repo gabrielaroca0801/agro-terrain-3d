@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ControlSidebar,
   HeaderBar,
@@ -10,10 +10,15 @@ import {
   type ViewMode,
 } from './components';
 import {
+  DEFAULT_SLOPE_CONFIG,
+  DEFAULT_SOLAR_CONFIG,
   SOTARA_DEFAULT_VERTICES,
   SOTARA_PLOT_METADATA,
   adjustEdgeLength,
+  assessRowErosionRisk,
   computePolygonMetrics,
+  computeSolarExposureSummary,
+  computeSolarPosition,
   createLocalFrame,
   gpsToLocal,
   localToGps,
@@ -21,8 +26,12 @@ import {
   reconstructQuadFromSidesAndDiagonal,
   type GpsCoord,
   type LocalFrame,
+  type ObstacleKind,
   type PlotVertex,
   type Point2D,
+  type SolarConfig,
+  type TerrainObstacle,
+  type TerrainSlopeConfig,
   type TriangulationInput,
 } from './geo';
 import {
@@ -49,6 +58,10 @@ interface SavedProjectConfig {
     plantingConfig: PlantingConfig;
     plantOverrides: PlantOverrideMap;
     structureConfig: StructureConfig;
+    slopeConfig?: TerrainSlopeConfig;
+    obstacles?: TerrainObstacle[];
+    solarConfig?: SolarConfig;
+    isTapeCalibrated?: boolean;
   };
 }
 
@@ -69,6 +82,42 @@ function createInitialGeoState(): {
   };
 }
 
+function createObstacleRecord(
+  kind: ObstacleKind,
+  pos: Point2D,
+  existingCount: number,
+): TerrainObstacle {
+  const seq = existingCount + 1;
+  if (kind === 'tree') {
+    return {
+      id: `ARB-${seq}`,
+      kind,
+      label: 'Árbol existente',
+      pos,
+      radiusM: 1.8,
+      heightM: 5.2,
+    };
+  }
+  if (kind === 'rock') {
+    return {
+      id: `PIE-${seq}`,
+      kind,
+      label: 'Piedra',
+      pos,
+      radiusM: 1.0,
+      heightM: 0.7,
+    };
+  }
+  return {
+    id: `HUM-${seq}`,
+    kind,
+    label: 'Zona húmeda',
+    pos,
+    radiusM: 1.5,
+    heightM: 0.05,
+  };
+}
+
 export function App() {
   const initial = useMemo(() => createInitialGeoState(), []);
 
@@ -77,16 +126,26 @@ export function App() {
   const [baseLocalPoints, setBaseLocalPoints] = useState<Point2D[]>(initial.baseLocalPoints);
   const [p4SouthOffsetM, setP4SouthOffsetM] = useState<number>(initial.p4SouthOffsetM);
   const [selectedVertexIndex, setSelectedVertexIndex] = useState<number | null>(null);
+  const [isTapeCalibrated, setIsTapeCalibrated] = useState(false);
 
   // Estado de distribución agronómica (Paso 2)
   const [plantingConfig, setPlantingConfig] = useState<PlantingConfig>(DEFAULT_PLANTING_CONFIG);
   const [plantOverrides, setPlantOverrides] = useState<PlantOverrideMap>({});
   const [selectedPlantKey, setSelectedPlantKey] = useState<string | null>(null);
 
-  // Estado estructural y vistas (Paso 3 y 4)
+  // Estado estructural (Paso 3)
   const [structureConfig, setStructureConfig] = useState<StructureConfig>(DEFAULT_STRUCTURE_CONFIG);
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('structure');
+
+  // Realismo de terreno: pendiente, obstáculos y simulador solar (Paso 5)
+  const [slopeConfig, setSlopeConfig] = useState<TerrainSlopeConfig>(DEFAULT_SLOPE_CONFIG);
+  const [obstacles, setObstacles] = useState<TerrainObstacle[]>([]);
+  const [placingObstacleKind, setPlacingObstacleKind] = useState<ObstacleKind | null>(null);
+  const [solarConfig, setSolarConfig] = useState<SolarConfig>(DEFAULT_SOLAR_CONFIG);
+  const [isSunPlaying, setIsSunPlaying] = useState(false);
+
+  // Navegación y feedback
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('realism');
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
@@ -101,6 +160,18 @@ export function App() {
   const [showCanopies, setShowCanopies] = useState(true);
   const [showStructure, setShowStructure] = useState(true);
   const [snapStepM, setSnapStepM] = useState<SnapStepM>(0.1);
+
+  // Animación solar suave 06:00 -> 18:00
+  useEffect(() => {
+    if (!isSunPlaying) return;
+    const timer = window.setInterval(() => {
+      setSolarConfig((prev) => {
+        const nextHour = prev.hourOfDay + 0.15;
+        return { ...prev, hourOfDay: nextHour > 18.0 ? 6.0 : Number(nextHour.toFixed(2)) };
+      });
+    }, 90);
+    return () => window.clearInterval(timer);
+  }, [isSunPlaying]);
 
   const rawGpsLocalPoints = useMemo(
     () => SOTARA_DEFAULT_VERTICES.map((v) => gpsToLocal(v.gps, frame)),
@@ -143,13 +214,41 @@ export function App() {
   );
 
   const plantingLayout = useMemo(
-    () => computePlantingLayout(effectiveLocalPoints, plantingConfig, plantOverrides),
-    [effectiveLocalPoints, plantingConfig, plantOverrides],
+    () => computePlantingLayout(effectiveLocalPoints, plantingConfig, plantOverrides, obstacles),
+    [effectiveLocalPoints, obstacles, plantOverrides, plantingConfig],
   );
 
   const structure = useMemo(
-    () => computeTrellisStructure(effectiveLocalPoints, plantingLayout, structureConfig),
-    [effectiveLocalPoints, plantingLayout, structureConfig],
+    () =>
+      computeTrellisStructure(effectiveLocalPoints, plantingLayout, structureConfig, {
+        obstacles,
+        slope: slopeConfig,
+        frame,
+      }),
+    [effectiveLocalPoints, frame, obstacles, plantingLayout, slopeConfig, structureConfig],
+  );
+
+  const erosion = useMemo(
+    () => assessRowErosionRisk(plantingLayout.resolved.rowAngleDeg, frame, slopeConfig),
+    [frame, plantingLayout.resolved.rowAngleDeg, slopeConfig],
+  );
+
+  const solarPos = useMemo(
+    () => computeSolarPosition(solarConfig, frame),
+    [frame, solarConfig],
+  );
+
+  const solarExposure = useMemo(
+    () =>
+      computeSolarExposureSummary(
+        effectiveLocalPoints,
+        metrics.centroid,
+        frame,
+        slopeConfig,
+        obstacles,
+        solarConfig.season,
+      ),
+    [effectiveLocalPoints, frame, metrics.centroid, obstacles, slopeConfig, solarConfig.season],
   );
 
   const selectedPlant = useMemo(
@@ -207,6 +306,7 @@ export function App() {
       }
       setP4SouthOffsetM(0);
       setBaseLocalPoints(result.points);
+      setIsTapeCalibrated(true);
       return { ok: true };
     },
     [],
@@ -230,6 +330,13 @@ export function App() {
   // Handlers de siembra (Paso 2)
   const handleChangePlantingConfig = useCallback((patch: Partial<PlantingConfig>) => {
     setPlantingConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleAlignRowsToContour = useCallback((recommendedAngleDeg: number) => {
+    setPlantingConfig((prev) => ({
+      ...prev,
+      rowAngleDeg: recommendedAngleDeg,
+    }));
   }, []);
 
   const handleTogglePlantActive = useCallback((slotKey: string) => {
@@ -303,25 +410,73 @@ export function App() {
     setStructureConfig((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  // Handlers de realismo (Paso 5)
+  const handleChangeSlopeConfig = useCallback((patch: Partial<TerrainSlopeConfig>) => {
+    setSlopeConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeSolarConfig = useCallback((patch: Partial<SolarConfig>) => {
+    setSolarConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handlePlaceObstacleAt = useCallback(
+    (pos: Point2D) => {
+      if (!placingObstacleKind) return;
+      setObstacles((prev) => [...prev, createObstacleRecord(placingObstacleKind, pos, prev.length)]);
+      setPlacingObstacleKind(null);
+    },
+    [placingObstacleKind],
+  );
+
+  const handleQuickAddObstacle = useCallback(
+    (kind: ObstacleKind) => {
+      // Colocar ligeramente desplazado del centroide para no apilar obstáculos repetidos
+      setObstacles((prev) => {
+        const offset = (prev.length % 4) * 1.4 - 1.5;
+        const pos = { x: metrics.centroid.x + offset, y: metrics.centroid.y + offset * 0.5 };
+        return [...prev, createObstacleRecord(kind, pos, prev.length)];
+      });
+      setPlacingObstacleKind(null);
+    },
+    [metrics.centroid.x, metrics.centroid.y],
+  );
+
+  const handleMoveObstacleTo = useCallback((id: string, pos: Point2D) => {
+    setObstacles((prev) => prev.map((o) => (o.id === id ? { ...o, pos } : o)));
+  }, []);
+
+  const handleUpdateObstacleRadius = useCallback((id: string, radiusM: number) => {
+    setObstacles((prev) => prev.map((o) => (o.id === id ? { ...o, radiusM } : o)));
+  }, []);
+
+  const handleRemoveObstacle = useCallback((id: string) => {
+    setObstacles((prev) => prev.filter((o) => o.id !== id));
+  }, []);
+
   const handleResetAll = useCallback(() => {
     const fresh = createInitialGeoState();
     setFrame(fresh.frame);
     setBaseLocalPoints(fresh.baseLocalPoints);
     setP4SouthOffsetM(fresh.p4SouthOffsetM);
+    setIsTapeCalibrated(false);
     setPlantingConfig(DEFAULT_PLANTING_CONFIG);
     setPlantOverrides({});
     setStructureConfig(DEFAULT_STRUCTURE_CONFIG);
+    setSlopeConfig(DEFAULT_SLOPE_CONFIG);
+    setObstacles([]);
+    setPlacingObstacleKind(null);
+    setSolarConfig(DEFAULT_SOLAR_CONFIG);
+    setIsSunPlaying(false);
     setSelectedVertexIndex(null);
     setSelectedPlantKey(null);
     setSelectedPostId(null);
     setIoFeedback(null);
   }, []);
 
-  // Guardar configuración completa + resumen en JSON local
   const handleSaveConfigJson = useCallback(() => {
     const bom = computeBillOfMaterials(plantingLayout, structure);
     const payload: SavedProjectConfig & { summary: unknown } = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       project: SOTARA_PLOT_METADATA.name,
       exportedAt: new Date().toISOString(),
       state: {
@@ -331,6 +486,10 @@ export function App() {
         plantingConfig,
         plantOverrides,
         structureConfig,
+        slopeConfig,
+        obstacles,
+        solarConfig,
+        isTapeCalibrated,
       },
       summary: {
         areaM2: Number(metrics.areaM2.toFixed(2)),
@@ -356,17 +515,20 @@ export function App() {
   }, [
     baseLocalPoints,
     frame,
+    isTapeCalibrated,
     metrics.areaM2,
     metrics.perimeterM,
+    obstacles,
     p4SouthOffsetM,
     plantOverrides,
     plantingConfig,
     plantingLayout,
+    slopeConfig,
+    solarConfig,
     structure,
     structureConfig,
   ]);
 
-  // Cargar configuración completa desde archivo JSON local
   const handleLoadConfigJson = useCallback((file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -391,6 +553,10 @@ export function App() {
         setPlantingConfig({ ...DEFAULT_PLANTING_CONFIG, ...st.plantingConfig });
         setPlantOverrides(st.plantOverrides ?? {});
         setStructureConfig({ ...DEFAULT_STRUCTURE_CONFIG, ...st.structureConfig });
+        setSlopeConfig(st.slopeConfig ? { ...DEFAULT_SLOPE_CONFIG, ...st.slopeConfig } : DEFAULT_SLOPE_CONFIG);
+        setObstacles(Array.isArray(st.obstacles) ? st.obstacles : []);
+        setSolarConfig(st.solarConfig ? { ...DEFAULT_SOLAR_CONFIG, ...st.solarConfig } : DEFAULT_SOLAR_CONFIG);
+        setIsTapeCalibrated(Boolean(st.isTapeCalibrated));
         setSelectedVertexIndex(null);
         setSelectedPlantKey(null);
         setSelectedPostId(null);
@@ -485,6 +651,23 @@ export function App() {
             selectedPostId={selectedPostId}
             onSelectPost={handleSelectPost}
             onChangeStructureConfig={handleChangeStructureConfig}
+            slopeConfig={slopeConfig}
+            onChangeSlopeConfig={handleChangeSlopeConfig}
+            erosion={erosion}
+            onAlignRowsToContour={handleAlignRowsToContour}
+            obstacles={obstacles}
+            placingObstacleKind={placingObstacleKind}
+            onChangePlacingObstacleKind={setPlacingObstacleKind}
+            onQuickAddObstacle={handleQuickAddObstacle}
+            onUpdateObstacleRadius={handleUpdateObstacleRadius}
+            onRemoveObstacle={handleRemoveObstacle}
+            solarConfig={solarConfig}
+            onChangeSolarConfig={handleChangeSolarConfig}
+            solarPos={solarPos}
+            solarExposure={solarExposure}
+            isSunPlaying={isSunPlaying}
+            onToggleSunPlaying={() => setIsSunPlaying((v) => !v)}
+            isTapeCalibrated={isTapeCalibrated}
           />
 
           <section className="flex min-h-[420px] min-w-0 flex-1 flex-col xl:flex-row">
@@ -514,6 +697,11 @@ export function App() {
                   structure={structure}
                   selectedPostId={selectedPostId}
                   onSelectPost={handleSelectPost}
+                  slopeConfig={slopeConfig}
+                  obstacles={obstacles}
+                  placingObstacleKind={placingObstacleKind}
+                  onPlaceObstacleAt={handlePlaceObstacleAt}
+                  onMoveObstacleTo={handleMoveObstacleTo}
                   showGrid={showGrid}
                   showDiagonals={showDiagonals}
                   showGpsReference={showGpsReference}
@@ -530,8 +718,13 @@ export function App() {
                 <TrellisScene3D
                   vertices={vertices}
                   metrics={metrics}
+                  frame={frame}
                   plantingLayout={plantingLayout}
                   structure={structure}
+                  slopeConfig={slopeConfig}
+                  obstacles={obstacles}
+                  solarConfig={solarConfig}
+                  solarPos={solarPos}
                   selectedPostId={selectedPostId}
                   onSelectPost={handleSelectPost}
                 />

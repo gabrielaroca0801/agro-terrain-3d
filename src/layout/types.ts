@@ -113,5 +113,6 @@ export interface PlantingLayoutResult {
     warningPairCount: number;
     dangerPairCount: number;
     hasOverlapAlert: boolean;
+    excludedByObstaclesCount: number;
   };
 }

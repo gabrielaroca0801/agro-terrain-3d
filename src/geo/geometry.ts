@@ -294,53 +294,96 @@ export function adjustEdgeLength(
 }
 
 /**
- * Reconstruye un cuadrilátero exacto en el plano local usando medidas de decámetro en campo:
- * los 4 lados (P1-P2, P2-P3, P3-P4, P4-P1) y la diagonal P1-P3 (triangulación LLL por Ley de Cosenos).
+ * Reconstruye un cuadrilátero exacto en el plano local usando medidas de cinta métrica / decámetro:
+ * los 4 lados (P1-P2, P2-P3, P3-P4, P4-P1) y una diagonal (P1-P3 o P2-P4) mediante Ley de Cosenos.
  * Ancla P1 en (0, 0) y P2 en (s12, 0).
  */
 export function reconstructQuadFromSidesAndDiagonal(
   input: TriangulationInput,
 ): TriangulationResult {
-  const { s12, s23, s34, s41, d13 } = input;
-  const vals = [s12, s23, s34, s41, d13];
+  const { s12, s23, s34, s41 } = input;
+  const diagChoice = input.diagonal ?? 'P1-P3';
+  const diagLen = input.diagonalLength ?? input.d13 ?? 0;
+
+  const vals = [s12, s23, s34, s41, diagLen];
   if (vals.some((v) => !Number.isFinite(v) || v <= 0.1)) {
     return { ok: false, error: 'Todas las distancias deben ser mayores a 0.10 m.' };
   }
 
-  // Triángulo P1-P2-P3
-  if (s12 + s23 <= d13 || s12 + d13 <= s23 || s23 + d13 <= s12) {
+  const p1: Point2D = { x: 0, y: 0 };
+  const p2: Point2D = { x: s12, y: 0 };
+
+  if (diagChoice === 'P2-P4') {
+    // Triángulo P1-P2-P4
+    if (s12 + s41 <= diagLen || s12 + diagLen <= s41 || s41 + diagLen <= s12) {
+      return {
+        ok: false,
+        error: 'El triángulo P1-P2-P4 no cierra: revisa P1-P2, P4-P1 y la diagonal P2-P4.',
+      };
+    }
+    // Triángulo P2-P3-P4
+    if (diagLen + s23 <= s34 || diagLen + s34 <= s23 || s23 + s34 <= diagLen) {
+      return {
+        ok: false,
+        error: 'El triángulo P2-P3-P4 no cierra: revisa P2-P3, P3-P4 y la diagonal P2-P4.',
+      };
+    }
+
+    const x4 = (s12 * s12 + s41 * s41 - diagLen * diagLen) / (2 * s12);
+    const y4Sq = s41 * s41 - x4 * x4;
+    if (y4Sq <= 1e-6) {
+      return { ok: false, error: 'El triángulo P1-P2-P4 es colineal.' };
+    }
+    const p4: Point2D = { x: x4, y: Math.sqrt(y4Sq) };
+
+    // Vector unitario a lo largo de la diagonal P2 -> P4
+    const ux = (p4.x - p2.x) / diagLen;
+    const uy = (p4.y - p2.y) / diagLen;
+    // Perpendicular hacia el lado de P3 (opuesto a P1 en coords Y-abajo): (uy, -ux)
+    const vx = uy;
+    const vy = -ux;
+
+    const along = (diagLen * diagLen + s23 * s23 - s34 * s34) / (2 * diagLen);
+    const perpSq = s23 * s23 - along * along;
+    if (perpSq <= 1e-6) {
+      return { ok: false, error: 'El triángulo P2-P3-P4 es colineal.' };
+    }
+    const perp = Math.sqrt(perpSq);
+    const p3: Point2D = {
+      x: p2.x + along * ux + perp * vx,
+      y: p2.y + along * uy + perp * vy,
+    };
+
+    return { ok: true, points: [p1, p2, p3, p4] };
+  }
+
+  // Caso por defecto: diagonal P1-P3
+  if (s12 + s23 <= diagLen || s12 + diagLen <= s23 || s23 + diagLen <= s12) {
     return {
       ok: false,
       error: 'El triángulo P1-P2-P3 no cierra: revisa P1-P2, P2-P3 y la diagonal P1-P3.',
     };
   }
-
-  // Triángulo P1-P3-P4
-  if (d13 + s34 <= s41 || d13 + s41 <= s34 || s34 + s41 <= d13) {
+  if (diagLen + s34 <= s41 || diagLen + s41 <= s34 || s34 + s41 <= diagLen) {
     return {
       ok: false,
       error: 'El triángulo P1-P3-P4 no cierra: revisa P3-P4, P4-P1 y la diagonal P1-P3.',
     };
   }
 
-  const p1: Point2D = { x: 0, y: 0 };
-  const p2: Point2D = { x: s12, y: 0 };
-
-  const x3 = (s12 * s12 + d13 * d13 - s23 * s23) / (2 * s12);
-  const y3Sq = d13 * d13 - x3 * x3;
+  const x3 = (s12 * s12 + diagLen * diagLen - s23 * s23) / (2 * s12);
+  const y3Sq = diagLen * diagLen - x3 * x3;
   if (y3Sq <= 1e-6) {
     return { ok: false, error: 'El triángulo P1-P2-P3 es colineal.' };
   }
   const p3: Point2D = { x: x3, y: Math.sqrt(y3Sq) };
 
-  // Vector unitario a lo largo de la diagonal P1 -> P3
-  const ux = p3.x / d13;
-  const uy = p3.y / d13;
-  // Perpendicular hacia el lado opuesto de P2 (en sentido horario Y-abajo: (-uy, ux))
+  const ux = p3.x / diagLen;
+  const uy = p3.y / diagLen;
   const vx = -uy;
   const vy = ux;
 
-  const along = (d13 * d13 + s41 * s41 - s34 * s34) / (2 * d13);
+  const along = (diagLen * diagLen + s41 * s41 - s34 * s34) / (2 * diagLen);
   const perpSq = s41 * s41 - along * along;
   if (perpSq <= 1e-6) {
     return { ok: false, error: 'El triángulo P1-P3-P4 es colineal.' };

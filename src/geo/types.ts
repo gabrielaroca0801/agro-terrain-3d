@@ -112,14 +112,74 @@ export interface PolygonMetrics {
   bounds: BoundingBox2D;
 }
 
+export type DiagonalChoice = 'P1-P3' | 'P2-P4';
+
 export interface TriangulationInput {
   s12: number;
   s23: number;
   s34: number;
   s41: number;
-  d13: number;
+  diagonal: DiagonalChoice;
+  diagonalLength: number;
+  /** Compatibilidad retroactiva con llamadas anteriores que pasaban d13 */
+  d13?: number;
 }
 
 export type TriangulationResult =
   | { ok: true; points: [Point2D, Point2D, Point2D, Point2D] }
   | { ok: false; error: string };
+
+export type RoofSlopeMode = 'parallel' | 'level';
+
+export interface TerrainSlopeConfig {
+  /** Inclinación del lote en grados (0° a 35°) */
+  slopeDeg: number;
+  /** Dirección geográfica (azimut) hacia donde corre el agua cuesta abajo (0° = N, 90° = E, 180° = S, 270° = O) */
+  fallAzimuthDeg: number;
+  /** Techo paralelo a la pendiente vs techo horizontal nivelado */
+  roofMode: RoofSlopeMode;
+}
+
+export type ObstacleKind = 'tree' | 'rock' | 'wet_zone';
+
+export interface TerrainObstacle {
+  id: string;
+  kind: ObstacleKind;
+  label: string;
+  pos: Point2D;
+  /** Radio de exclusión para plantas y postes (m) */
+  radiusM: number;
+  /** Altura aproximada en 3D (m), relevante especialmente para árboles que proyectan sombra */
+  heightM: number;
+}
+
+export type SolarSeasonId = 'equinox_mar' | 'solstice_jun' | 'equinox_sep' | 'solstice_dec';
+
+export interface SolarConfig {
+  /** Hora solar local (6.0 a 18.0) */
+  hourOfDay: number;
+  /** Época del año para Sotará, Cauca (2.19° N) */
+  season: SolarSeasonId;
+}
+
+export interface SolarPositionResult {
+  altitudeDeg: number;
+  azimuthDeg: number;
+  /** Vector unitario en coordenadas 3D locales (X = eje +X, Y = arriba, Z = eje +Y) */
+  sunDir3D: { x: number; y: number; z: number };
+  /** Vector 2D proyectado en el plano local apuntando hacia el sol */
+  sunDir2D: Point2D;
+  isDaylight: boolean;
+}
+
+export interface SolarZoneExposure {
+  id: string;
+  label: string;
+  directSunHours: number;
+}
+
+export interface SolarExposureSummary {
+  averageHours: number;
+  bestZone: SolarZoneExposure;
+  zones: SolarZoneExposure[];
+}

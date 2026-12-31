@@ -1,4 +1,10 @@
-import { distance2D, polygonArea, polygonSignedArea, type Point2D } from '../geo';
+import {
+  distance2D,
+  polygonArea,
+  polygonSignedArea,
+  type Point2D,
+  type TerrainObstacle,
+} from '../geo';
 import type {
   CropSpecies,
   OverlapPair,
@@ -161,10 +167,18 @@ interface RawSlot {
   pos: Point2D;
 }
 
+function isBlockedByObstacle(point: Point2D, obstacles: TerrainObstacle[]): boolean {
+  for (const obs of obstacles) {
+    if (distance2D(point, obs.pos) < obs.radiusM) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Genera una malla de puntos candidatos dentro de la zona efectiva del polígono,
- * optimizando el centrado de fase (offset en u y v) para aprovechar el terreno de forma
- * simétrica y maximizar la cantidad de plantas válidas.
+ * excluyendo obstáculos reales (árboles, piedras, zonas húmedas) y optimizando el centrado de fase.
  */
 function generateCandidateSlots(
   polygon: Point2D[],
@@ -173,9 +187,10 @@ function generateCandidateSlots(
   pattern: PlantingPattern,
   rowAngleDeg: number,
   borderMarginM: number,
-): RawSlot[] {
+  obstacles: TerrainObstacle[] = [],
+): { slots: RawSlot[]; excludedByObstaclesCount: number } {
   if (polygon.length < 3 || plantSpacingM < 0.5 || rowSpacingM < 0.5) {
-    return [];
+    return { slots: [], excludedByObstaclesCount: 0 };
   }
 
   const rad = (rowAngleDeg * Math.PI) / 180;
@@ -184,7 +199,6 @@ function generateCandidateSlots(
   const vx = -uy;
   const vy = ux;
 
-  // Proyectar vértices del polígono al sistema rotado (u, v)
   let uMin = Infinity;
   let uMax = -Infinity;
   let vMin = Infinity;
@@ -203,9 +217,9 @@ function generateCandidateSlots(
     y: u * uy + v * vy,
   });
 
-  // Búsqueda rápida de mejor fase (5x5) para centrar la grilla dentro del polígono
   const phaseSteps = 5;
   let bestSlots: RawSlot[] = [];
+  let bestExcluded = 0;
   let bestScore = -Infinity;
 
   for (let pu = 0; pu < phaseSteps; pu++) {
@@ -216,27 +230,36 @@ function generateCandidateSlots(
       const uStart = uMin + uPhase;
       const vStart = vMin + vPhase;
       const rowsMap = new Map<number, { col: number; pos: Point2D }[]>();
+      let excludedCount = 0;
 
       let rowCounter = 0;
       for (let v = vStart; v <= vMax + 1e-6; v += rowSpacingM) {
-        const staggerOffset = pattern === 'staggered' && rowCounter % 2 === 1 ? plantSpacingM * 0.5 : 0;
+        const staggerOffset =
+          pattern === 'staggered' && rowCounter % 2 === 1 ? plantSpacingM * 0.5 : 0;
         let colCounter = 0;
-        for (let u = uStart - plantSpacingM + staggerOffset; u <= uMax + 1e-6; u += plantSpacingM) {
+        for (
+          let u = uStart - plantSpacingM + staggerOffset;
+          u <= uMax + 1e-6;
+          u += plantSpacingM
+        ) {
           const pt = toWorld(u, v);
           if (isInsidePlantableZone(pt, polygon, borderMarginM)) {
-            let rowArr = rowsMap.get(rowCounter);
-            if (!rowArr) {
-              rowArr = [];
-              rowsMap.set(rowCounter, rowArr);
+            if (obstacles.length > 0 && isBlockedByObstacle(pt, obstacles)) {
+              excludedCount++;
+            } else {
+              let rowArr = rowsMap.get(rowCounter);
+              if (!rowArr) {
+                rowArr = [];
+                rowsMap.set(rowCounter, rowArr);
+              }
+              rowArr.push({ col: colCounter, pos: pt });
             }
-            rowArr.push({ col: colCounter, pos: pt });
           }
           colCounter++;
         }
         rowCounter++;
       }
 
-      // Re-indexar filas y columnas de forma contigua (0..R-1)
       const orderedRowKeys = Array.from(rowsMap.keys()).sort((a, b) => a - b);
       const slots: RawSlot[] = [];
       let marginSum = 0;
@@ -253,17 +276,17 @@ function generateCandidateSlots(
         });
       });
 
-      // Priorizar más plantas y, en empate, mejor holgura respecto al borde (centrado)
       const avgMargin = slots.length > 0 ? marginSum / slots.length : 0;
       const score = slots.length * 1000 + avgMargin;
       if (score > bestScore) {
         bestScore = score;
         bestSlots = slots;
+        bestExcluded = excludedCount;
       }
     }
   }
 
-  return bestSlots;
+  return { slots: bestSlots, excludedByObstaclesCount: bestExcluded };
 }
 
 /**
@@ -291,6 +314,7 @@ export function solveTargetPlantCountPreset(
   rowAngleDeg: number,
   targetMin = 35,
   targetMax = 40,
+  obstacles: TerrainObstacle[] = [],
 ): ResolvedLayoutParams {
   interface Candidate {
     plantSpacingM: number;
@@ -307,8 +331,15 @@ export function solveTargetPlantCountPreset(
   }
 
   for (const s of spacings) {
-    // 1) Cuadrícula s x s
-    const gridSlots = generateCandidateSlots(polygon, s, s, 'grid', rowAngleDeg, borderMarginM);
+    const gridSlots = generateCandidateSlots(
+      polygon,
+      s,
+      s,
+      'grid',
+      rowAngleDeg,
+      borderMarginM,
+      obstacles,
+    ).slots;
     candidates.push({
       plantSpacingM: s,
       rowSpacingM: s,
@@ -317,7 +348,6 @@ export function solveTargetPlantCountPreset(
       minNeighborDistM: computeMinPairDistance(gridSlots.map((sl) => sl.pos)),
     });
 
-    // 2) Tresbolillo equilátero (distancia real igual a `s` en las 6 direcciones)
     const triRow = Number((s * 0.866).toFixed(2));
     const triSlots = generateCandidateSlots(
       polygon,
@@ -326,7 +356,8 @@ export function solveTargetPlantCountPreset(
       'staggered',
       rowAngleDeg,
       borderMarginM,
-    );
+      obstacles,
+    ).slots;
     candidates.push({
       plantSpacingM: s,
       rowSpacingM: triRow,
@@ -335,7 +366,6 @@ export function solveTargetPlantCountPreset(
       minNeighborDistM: computeMinPairDistance(triSlots.map((sl) => sl.pos)),
     });
 
-    // 3) Tresbolillo con surco igual a `s`
     const stagEqSlots = generateCandidateSlots(
       polygon,
       s,
@@ -343,7 +373,8 @@ export function solveTargetPlantCountPreset(
       'staggered',
       rowAngleDeg,
       borderMarginM,
-    );
+      obstacles,
+    ).slots;
     candidates.push({
       plantSpacingM: s,
       rowSpacingM: s,
@@ -395,6 +426,7 @@ export function solveTargetPlantCountPreset(
 function resolveParamsForConfig(
   polygon: Point2D[],
   config: PlantingConfig,
+  obstacles: TerrainObstacle[] = [],
 ): ResolvedLayoutParams {
   if (config.preset === 'optimal_3x3') {
     return {
@@ -407,7 +439,14 @@ function resolveParamsForConfig(
   }
 
   if (config.preset === 'target_35_40') {
-    return solveTargetPlantCountPreset(polygon, config.borderMarginM, config.rowAngleDeg);
+    return solveTargetPlantCountPreset(
+      polygon,
+      config.borderMarginM,
+      config.rowAngleDeg,
+      35,
+      40,
+      obstacles,
+    );
   }
 
   return {
@@ -449,17 +488,19 @@ export function computePlantingLayout(
   polygon: Point2D[],
   config: PlantingConfig,
   overrides: PlantOverrideMap = {},
+  obstacles: TerrainObstacle[] = [],
 ): PlantingLayoutResult {
-  const resolved = resolveParamsForConfig(polygon, config);
+  const resolved = resolveParamsForConfig(polygon, config, obstacles);
   const insetPolygon = computeInsetPolygon(polygon, resolved.borderMarginM);
 
-  const rawSlots = generateCandidateSlots(
+  const { slots: rawSlots, excludedByObstaclesCount } = generateCandidateSlots(
     polygon,
     resolved.plantSpacingM,
     resolved.rowSpacingM,
     resolved.pattern,
     resolved.rowAngleDeg,
     resolved.borderMarginM,
+    obstacles,
   );
 
   const totalRows =
@@ -598,6 +639,7 @@ export function computePlantingLayout(
       warningPairCount,
       dangerPairCount,
       hasOverlapAlert: overlaps.length > 0,
+      excludedByObstaclesCount,
     },
   };
 }

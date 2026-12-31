@@ -1,4 +1,16 @@
-import { computeBoundingBox, distance2D, type Point2D } from '../geo';
+import {
+  DEFAULT_SLOPE_CONFIG,
+  computeBoundingBox,
+  distance2D,
+  getMaxTerrainElevation,
+  getRoofElevation,
+  getTerrainElevation,
+  polygonCentroid,
+  type LocalFrame,
+  type Point2D,
+  type TerrainObstacle,
+  type TerrainSlopeConfig,
+} from '../geo';
 import {
   distancePointToSegment,
   isPointInPolygon,
@@ -118,15 +130,44 @@ function formatPostCode(indexOneBased: number): string {
   return `P-${String(indexOneBased).padStart(2, '0')}`;
 }
 
+export interface StructureComputeOptions {
+  obstacles?: TerrainObstacle[];
+  slope?: TerrainSlopeConfig;
+  frame?: LocalFrame;
+}
+
+function findBlockingObstacle(
+  pt: Point2D,
+  obstacles: TerrainObstacle[],
+): TerrainObstacle | null {
+  for (const obs of obstacles) {
+    if (distance2D(pt, obs.pos) < obs.radiusM) {
+      return obs;
+    }
+  }
+  return null;
+}
+
 /**
  * Calcula toda la estructura del emparrado (postes, tensores, alambre principal calibre 12,
- * malla secundaria calibre 14/16 cada 60 cm, área tributaria y simulación de cargas).
+ * malla secundaria calibre 14/16 cada 60 cm, área tributaria, pendiente y obstáculos).
  */
 export function computeTrellisStructure(
   polygon: Point2D[],
   layout: PlantingLayoutResult,
   config: StructureConfig = DEFAULT_STRUCTURE_CONFIG,
+  options: StructureComputeOptions = {},
 ): TrellisStructureSummary {
+  const obstacles = options.obstacles ?? [];
+  const slope = options.slope ?? DEFAULT_SLOPE_CONFIG;
+  const frame = options.frame;
+  const centroid = polygonCentroid(polygon);
+  const maxGroundY =
+    frame && slope.slopeDeg > 0.01
+      ? getMaxTerrainElevation(polygon, centroid, frame, slope)
+      : 0;
+  let postsAdjustedByObstacles = 0;
+
   const n = polygon.length;
   if (n < 3) {
     return {
@@ -153,6 +194,9 @@ export function computeTrellisStructure(
         criticalPostCount: 0,
         criticalSpanCount: 0,
         hasCriticalAlerts: false,
+        postsAdjustedByObstacles: 0,
+        minPostLengthM: 0,
+        maxPostLengthM: 0,
       },
     };
   }
@@ -286,6 +330,10 @@ export function computeTrellisStructure(
             x: pA.post.pos.x + (pB.post.pos.x - pA.post.pos.x) * frac,
             y: pA.post.pos.y + (pB.post.pos.y - pA.post.pos.y) * frac,
           };
+          if (obstacles.length > 0 && findBlockingObstacle(pos, obstacles)) {
+            postsAdjustedByObstacles++;
+            continue;
+          }
           const perimPost: InternalPostDraft = {
             tempId: makeTempId(),
             role: 'perimeter',
@@ -355,6 +403,30 @@ export function computeTrellisStructure(
           }
         }
 
+        // Evitar obstáculos reales (árboles, piedras, zonas húmedas): desplazar o excluir poste
+        if (obstacles.length > 0) {
+          const obs = findBlockingObstacle(cand, obstacles);
+          if (obs) {
+            postsAdjustedByObstacles++;
+            const clearOffset = obs.radiusM + 0.25;
+            const candPlus = {
+              x: startPos.x + dirX * (tDist + clearOffset),
+              y: startPos.y + dirY * (tDist + clearOffset),
+            };
+            const candMinus = {
+              x: startPos.x + dirX * (tDist - clearOffset),
+              y: startPos.y + dirY * (tDist - clearOffset),
+            };
+            if (tDist + clearOffset < totalLen - 0.8 && !findBlockingObstacle(candPlus, obstacles)) {
+              cand = candPlus;
+            } else if (tDist - clearOffset > 0.8 && !findBlockingObstacle(candMinus, obstacles)) {
+              cand = candMinus;
+            } else {
+              continue;
+            }
+          }
+        }
+
         const intPost: InternalPostDraft = {
           tempId: makeTempId(),
           role: 'interior',
@@ -401,14 +473,23 @@ export function computeTrellisStructure(
   const posts: PostSpec[] = sortedDrafts.map((d, idx) => {
     const id = formatPostCode(idx + 1);
     tempIdToCode.set(d.tempId, id);
+    const groundY =
+      frame && slope.slopeDeg > 0.01 ? getTerrainElevation(d.pos, centroid, frame, slope) : 0;
+    const roofY =
+      frame && slope.slopeDeg > 0.01
+        ? getRoofElevation(d.pos, centroid, maxGroundY, frame, slope, config.canopyHeightM)
+        : config.canopyHeightM;
+    const freeHeightM = Number(Math.max(config.canopyHeightM, roofY - groundY).toFixed(2));
     return {
       id,
       role: d.role,
       pos: d.pos,
       diameterCm: getDiameterForRole(d.role),
-      heightM: config.canopyHeightM,
+      heightM: freeHeightM,
       embedDepthM: config.embedDepthM,
-      totalLengthM: Number((config.canopyHeightM + config.embedDepthM).toFixed(2)),
+      totalLengthM: Number((freeHeightM + config.embedDepthM).toFixed(2)),
+      groundY: Number(groundY.toFixed(3)),
+      roofY: Number(roofY.toFixed(3)),
       rowIndex: d.rowIndex,
       tributaryAreaM2: 0,
       loadKg: 0,
@@ -724,8 +805,9 @@ export function computeTrellisStructure(
   const maxSpanLoadKg = primaryWires.reduce((m, w) => Math.max(m, w.carriedLoadKg), 0);
   const criticalPostCount = posts.filter((p) => p.status === 'critical').length;
   const criticalSpanCount = primaryWires.filter((w) => w.status === 'critical').length;
+  const minPostLengthM = posts.reduce((m, p) => Math.min(m, p.totalLengthM), Infinity);
+  const maxPostLengthM = posts.reduce((m, p) => Math.max(m, p.totalLengthM), 0);
 
-  // Asegurar que postById no quede sin uso si queremos consultar rápido
   void postById;
 
   return {
@@ -752,6 +834,9 @@ export function computeTrellisStructure(
       criticalPostCount,
       criticalSpanCount,
       hasCriticalAlerts: criticalPostCount > 0 || criticalSpanCount > 0,
+      postsAdjustedByObstacles,
+      minPostLengthM: Number.isFinite(minPostLengthM) ? minPostLengthM : 0,
+      maxPostLengthM,
     },
   };
 }

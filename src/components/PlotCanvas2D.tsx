@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Eye, EyeOff, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import {
   formatCardinalFromAzimuth,
+  getDownhillVectorLocal,
   getTrueNorthVector,
   type LocalFrame,
+  type ObstacleKind,
   type PlotVertex,
   type Point2D,
   type PolygonMetrics,
+  type TerrainObstacle,
+  type TerrainSlopeConfig,
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
 import type { TrellisStructureSummary } from '../structure';
@@ -32,6 +36,12 @@ interface PlotCanvas2DProps {
   structure: TrellisStructureSummary;
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
+  // Realismo de terreno (Paso 5)
+  slopeConfig: TerrainSlopeConfig;
+  obstacles: TerrainObstacle[];
+  placingObstacleKind: ObstacleKind | null;
+  onPlaceObstacleAt: (pos: Point2D) => void;
+  onMoveObstacleTo: (id: string, pos: Point2D) => void;
   // Capas y opciones
   showGrid: boolean;
   showDiagonals: boolean;
@@ -87,6 +97,11 @@ export function PlotCanvas2D({
   structure,
   selectedPostId,
   onSelectPost,
+  slopeConfig,
+  obstacles,
+  placingObstacleKind,
+  onPlaceObstacleAt,
+  onMoveObstacleTo,
   showGrid,
   showDiagonals,
   showGpsReference,
@@ -108,6 +123,7 @@ export function PlotCanvas2D({
 
   const [draggingVertexIdx, setDraggingVertexIdx] = useState<number | null>(null);
   const [draggingPlantKey, setDraggingPlantKey] = useState<string | null>(null);
+  const [draggingObstacleId, setDraggingObstacleId] = useState<string | null>(null);
   const plantDragOriginRef = useRef<{ sx: number; sy: number; moved: boolean } | null>(null);
 
   const [isPanning, setIsPanning] = useState(false);
@@ -197,6 +213,14 @@ export function PlotCanvas2D({
   const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
     const ptr = getLocalPointer(e.clientX, e.clientY);
+    if (placingObstacleKind) {
+      const worldPt = screenToWorld(ptr.x, ptr.y);
+      onPlaceObstacleAt({
+        x: snapValue(worldPt.x, 0.1),
+        y: snapValue(worldPt.y, 0.1),
+      });
+      return;
+    }
     setIsPanning(true);
     panStartRef.current = {
       sx: ptr.x,
@@ -216,6 +240,14 @@ export function PlotCanvas2D({
       onDragVertex(draggingVertexIdx, {
         x: snapValue(w.x, snapStepM),
         y: snapValue(w.y, snapStepM),
+      });
+      return;
+    }
+
+    if (draggingObstacleId !== null) {
+      onMoveObstacleTo(draggingObstacleId, {
+        x: snapValue(w.x, 0.1),
+        y: snapValue(w.y, 0.1),
       });
       return;
     }
@@ -249,6 +281,9 @@ export function PlotCanvas2D({
   const handleCanvasPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     if (draggingVertexIdx !== null) {
       setDraggingVertexIdx(null);
+    }
+    if (draggingObstacleId !== null) {
+      setDraggingObstacleId(null);
     }
     if (draggingPlantKey !== null) {
       setDraggingPlantKey(null);
@@ -324,6 +359,11 @@ export function PlotCanvas2D({
 
   const trueNorth = useMemo(() => getTrueNorthVector(frame), [frame]);
   const northRotationDeg = (Math.atan2(trueNorth.y, trueNorth.x) * 180) / Math.PI + 90;
+  const downhillVec = useMemo(
+    () => getDownhillVectorLocal(slopeConfig.fallAzimuthDeg, frame),
+    [frame, slopeConfig.fallAzimuthDeg],
+  );
+  const downhillRotationDeg = (Math.atan2(downhillVec.y, downhillVec.x) * 180) / Math.PI + 90;
 
   const scaleBarMeters = chooseScaleBarMeters(camera.pxPerMeter);
   const scaleBarPx = scaleBarMeters * camera.pxPerMeter;
@@ -1033,6 +1073,66 @@ export function PlotCanvas2D({
           </g>
         )}
 
+        {/* OBSTÁCULOS REALES (árboles, piedras, zonas húmedas) arrastrables en 2D */}
+        {obstacles.length > 0 && (
+          <g>
+            {obstacles.map((obs) => {
+              const sp = worldToScreen(obs.pos);
+              const rPx = obs.radiusM * camera.pxPerMeter;
+              const style =
+                obs.kind === 'tree'
+                  ? { fill: 'rgba(21, 128, 61, 0.22)', stroke: '#166534', badge: '#166534' }
+                  : obs.kind === 'rock'
+                    ? { fill: 'rgba(100, 116, 139, 0.28)', stroke: '#475569', badge: '#334155' }
+                    : { fill: 'rgba(14, 165, 233, 0.24)', stroke: '#0284c7', badge: '#0369a1' };
+
+              return (
+                <g
+                  key={obs.id}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDraggingObstacleId(obs.id);
+                    svgRef.current?.setPointerCapture(e.pointerId);
+                  }}
+                  className="cursor-grab active:cursor-grabbing"
+                >
+                  <circle
+                    cx={sp.x}
+                    cy={sp.y}
+                    r={rPx}
+                    fill={style.fill}
+                    stroke={style.stroke}
+                    strokeWidth={1.6}
+                    strokeDasharray="5 3"
+                  />
+                  <circle cx={sp.x} cy={sp.y} r={5.5} fill={style.badge} stroke="#fff" strokeWidth={1.5} />
+                  <g transform={`translate(${sp.x}, ${sp.y - 12})`} className="pointer-events-none">
+                    <rect
+                      x={-28}
+                      y={-8}
+                      width={56}
+                      height={15}
+                      rx={4}
+                      fill="rgba(255,255,255,0.92)"
+                      stroke={style.stroke}
+                      strokeWidth={0.9}
+                    />
+                    <text
+                      x={0}
+                      y={3}
+                      textAnchor="middle"
+                      className="font-mono-tabular text-[8.5px] font-bold"
+                      fill={style.badge}
+                    >
+                      {obs.id} · {obs.radiusM.toFixed(1)}m
+                    </text>
+                  </g>
+                </g>
+              );
+            })}
+          </g>
+        )}
+
         {/* Arcos y etiquetas de ángulos internos */}
         {!metrics.isSelfIntersecting &&
           metrics.angles.map((ang, i) => {
@@ -1369,52 +1469,81 @@ export function PlotCanvas2D({
             </span>
           </div>
         )}
+        {placingObstacleKind && (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-400 bg-emerald-600/95 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
+            <span>
+              Haz clic sobre el plano 2D para ubicar{' '}
+              {placingObstacleKind === 'tree'
+                ? 'Árbol'
+                : placingObstacleKind === 'rock'
+                  ? 'Piedra'
+                  : 'Zona húmeda'}
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Brújula de Norte Real (esquina superior derecha) */}
-      <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-center rounded-xl border border-slate-200/90 bg-white/92 px-3 py-2.5 shadow-sm backdrop-blur-xs">
-        <div className="relative flex h-16 w-16 items-center justify-center">
-          <svg viewBox="-40 -40 80 80" className="h-16 w-16">
-            <circle cx="0" cy="0" r="34" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.2" />
-            <circle
-              cx="0"
-              cy="0"
-              r="28"
-              fill="none"
-              stroke="#e2e8f0"
-              strokeWidth="0.8"
-              strokeDasharray="2 3"
-            />
-            <g transform={`rotate(${northRotationDeg.toFixed(2)})`}>
-              <polygon points="0,-27 5.5,-2 -5.5,-2" fill="#dc2626" />
-              <polygon points="0,25 5.5,2 -5.5,2" fill="#94a3b8" />
-              <circle cx="0" cy="0" r="3" fill="#ffffff" stroke="#334155" strokeWidth="1.5" />
-              <text
-                x="0"
-                y="-29.5"
-                textAnchor="middle"
-                className="fill-red-700 text-[10px] font-black"
-              >
-                N
-              </text>
-              <text
-                x="0"
-                y="35"
-                textAnchor="middle"
-                className="fill-slate-400 text-[8px] font-bold"
-              >
-                S
-              </text>
-            </g>
-          </svg>
+      {/* Brújula de Norte Real y dirección de pendiente (esquina superior derecha) */}
+      <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-center gap-2">
+        <div className="flex flex-col items-center rounded-xl border border-slate-200/90 bg-white/92 px-3 py-2.5 shadow-sm backdrop-blur-xs">
+          <div className="relative flex h-16 w-16 items-center justify-center">
+            <svg viewBox="-40 -40 80 80" className="h-16 w-16">
+              <circle cx="0" cy="0" r="34" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.2" />
+              <circle
+                cx="0"
+                cy="0"
+                r="28"
+                fill="none"
+                stroke="#e2e8f0"
+                strokeWidth="0.8"
+                strokeDasharray="2 3"
+              />
+              <g transform={`rotate(${northRotationDeg.toFixed(2)})`}>
+                <polygon points="0,-27 5.5,-2 -5.5,-2" fill="#dc2626" />
+                <polygon points="0,25 5.5,2 -5.5,2" fill="#94a3b8" />
+                <circle cx="0" cy="0" r="3" fill="#ffffff" stroke="#334155" strokeWidth="1.5" />
+                <text
+                  x="0"
+                  y="-29.5"
+                  textAnchor="middle"
+                  className="fill-red-700 text-[10px] font-black"
+                >
+                  N
+                </text>
+                <text
+                  x="0"
+                  y="35"
+                  textAnchor="middle"
+                  className="fill-slate-400 text-[8px] font-bold"
+                >
+                  S
+                </text>
+              </g>
+            </svg>
+          </div>
+          <span className="mt-0.5 text-[10px] font-bold tracking-wide text-slate-700 uppercase">
+            Norte Real
+          </span>
+          <span className="font-mono-tabular text-[10px] text-slate-500">
+            Eje X: {frame.baselineAzimuthDeg.toFixed(1)}°{' '}
+            {formatCardinalFromAzimuth(frame.baselineAzimuthDeg)}
+          </span>
         </div>
-        <span className="mt-0.5 text-[10px] font-bold tracking-wide text-slate-700 uppercase">
-          Norte Real
-        </span>
-        <span className="font-mono-tabular text-[10px] text-slate-500">
-          Eje X: {frame.baselineAzimuthDeg.toFixed(1)}°{' '}
-          {formatCardinalFromAzimuth(frame.baselineAzimuthDeg)}
-        </span>
+
+        {slopeConfig.slopeDeg > 0 && (
+          <div className="flex flex-col items-center rounded-xl border border-sky-200 bg-sky-50/95 px-2.5 py-1.5 shadow-xs backdrop-blur-xs">
+            <svg viewBox="-22 -22 44 44" className="h-8 w-8">
+              <circle cx="0" cy="0" r="18" fill="#ffffff" stroke="#7dd3fc" strokeWidth="1.2" />
+              <g transform={`rotate(${downhillRotationDeg.toFixed(2)})`}>
+                <line x1="0" y1="10" x2="0" y2="-10" stroke="#0284c7" strokeWidth="2.4" />
+                <polygon points="0,-14 5,-6 -5,-6" fill="#0284c7" />
+              </g>
+            </svg>
+            <span className="font-mono-tabular text-[9.5px] font-bold text-sky-900">
+              Agua {slopeConfig.slopeDeg}° {formatCardinalFromAzimuth(slopeConfig.fallAzimuthDeg)}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Barra flotante de acción rápida para planta seleccionada */}

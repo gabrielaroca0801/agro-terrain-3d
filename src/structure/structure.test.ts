@@ -67,4 +67,29 @@ describe('Trellis structural engineering module (src/structure)', () => {
     expect(overloaded.alerts.length).toBeGreaterThan(0);
     expect(overloaded.stats.criticalSpanCount).toBeGreaterThan(0);
   });
+
+  it('excludes plants/posts inside obstacles and elongates downhill posts in level-roof mode', () => {
+    const obstacle = {
+      id: 'OBS-1',
+      kind: 'tree' as const,
+      label: 'Árbol existente',
+      pos: layout.plants[10].pos,
+      radiusM: 2.0,
+      heightM: 5.0,
+    };
+    const layoutWithObs = computePlantingLayout(sotaraPlot, DEFAULT_PLANTING_CONFIG, {}, [obstacle]);
+    expect(layoutWithObs.stats.excludedByObstaclesCount).toBeGreaterThanOrEqual(1);
+    for (const plant of layoutWithObs.plants) {
+      expect(Math.hypot(plant.pos.x - obstacle.pos.x, plant.pos.y - obstacle.pos.y)).toBeGreaterThanOrEqual(
+        obstacle.radiusM - 1e-4,
+      );
+    }
+
+    const levelStruct = computeTrellisStructure(sotaraPlot, layoutWithObs, DEFAULT_STRUCTURE_CONFIG, {
+      obstacles: [obstacle],
+      frame,
+      slope: { slopeDeg: 15, fallAzimuthDeg: 180, roofMode: 'level' },
+    });
+    expect(levelStruct.stats.maxPostLengthM).toBeGreaterThan(levelStruct.stats.minPostLengthM + 1.5);
+  });
 });

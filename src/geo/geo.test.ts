@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_SLOPE_CONFIG,
   SOTARA_DEFAULT_VERTICES,
   adjustEdgeLength,
+  assessRowErosionRisk,
   computePolygonMetrics,
+  computeSolarExposureSummary,
+  computeSolarPosition,
   createLocalFrame,
   distance2D,
+  getTerrainElevation,
   getTrueNorthVector,
   gpsToLocal,
   localToGps,
@@ -67,21 +72,71 @@ describe('Geo projection & polygon geometry (Sotará, Cauca)', () => {
     expect(resized[0].y).toBeCloseTo(0, 6);
   });
 
-  it('reconstructs the quadrilateral accurately from 4 sides and diagonal P1-P3', () => {
+  it('reconstructs the quadrilateral accurately from 4 sides and diagonal P1-P3 or P2-P4', () => {
     const m = computePolygonMetrics(rawPoints, ids, frame);
-    const recon = reconstructQuadFromSidesAndDiagonal({
+    const recon13 = reconstructQuadFromSidesAndDiagonal({
       s12: m.edges[0].length,
       s23: m.edges[1].length,
       s34: m.edges[2].length,
       s41: m.edges[3].length,
-      d13: m.diagonals[0].length,
+      diagonal: 'P1-P3',
+      diagonalLength: m.diagonals[0].length,
     });
-    expect(recon.ok).toBe(true);
-    if (recon.ok) {
+    expect(recon13.ok).toBe(true);
+    if (recon13.ok) {
       for (let i = 0; i < 4; i++) {
-        expect(recon.points[i].x).toBeCloseTo(rawPoints[i].x, 4);
-        expect(recon.points[i].y).toBeCloseTo(rawPoints[i].y, 4);
+        expect(recon13.points[i].x).toBeCloseTo(rawPoints[i].x, 4);
+        expect(recon13.points[i].y).toBeCloseTo(rawPoints[i].y, 4);
       }
     }
+
+    const recon24 = reconstructQuadFromSidesAndDiagonal({
+      s12: m.edges[0].length,
+      s23: m.edges[1].length,
+      s34: m.edges[2].length,
+      s41: m.edges[3].length,
+      diagonal: 'P2-P4',
+      diagonalLength: m.diagonals[1].length,
+    });
+    expect(recon24.ok).toBe(true);
+    if (recon24.ok) {
+      for (let i = 0; i < 4; i++) {
+        expect(recon24.points[i].x).toBeCloseTo(rawPoints[i].x, 4);
+        expect(recon24.points[i].y).toBeCloseTo(rawPoints[i].y, 4);
+      }
+    }
+  });
+
+  it('computes terrain slope elevation, erosion assessment, and Sotará solar angles', () => {
+    const m = computePolygonMetrics(rawPoints, ids, frame);
+    const sloped = { ...DEFAULT_SLOPE_CONFIG, slopeDeg: 18, fallAzimuthDeg: 116 };
+    // P2 está cuesta abajo en azimut ~116° respecto a P1
+    const yP1 = getTerrainElevation(rawPoints[0], m.centroid, frame, sloped);
+    const yP2 = getTerrainElevation(rawPoints[1], m.centroid, frame, sloped);
+    expect(yP1).toBeGreaterThan(yP2);
+
+    // Surcos a 0° van paralelos a P1->P2 (azimut 116°), o sea a favor de la pendiente -> riesgo erosión
+    const risk = assessRowErosionRisk(0, frame, sloped);
+    expect(risk.hasRisk).toBe(true);
+    expect(risk.severity).toBe('danger');
+
+    // Al girar los surcos al ángulo recomendado (atravesados a la pendiente), desaparece el riesgo
+    const safe = assessRowErosionRisk(risk.recommendedContourRowAngleDeg, frame, sloped);
+    expect(safe.hasRisk).toBe(false);
+
+    // Sol en Sotará (2.19° N) al mediodía en equinoccio está casi en el cenit (> 85°)
+    const noonSun = computeSolarPosition({ hourOfDay: 12.0, season: 'equinox_mar' }, frame);
+    expect(noonSun.altitudeDeg).toBeGreaterThan(85);
+    expect(noonSun.isDaylight).toBe(true);
+
+    const exposure = computeSolarExposureSummary(
+      rawPoints,
+      m.centroid,
+      frame,
+      DEFAULT_SLOPE_CONFIG,
+      [],
+      'equinox_mar',
+    );
+    expect(exposure.averageHours).toBeGreaterThan(8);
   });
 });

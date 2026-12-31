@@ -4,6 +4,7 @@ import {
   Construction,
   Crosshair,
   MapPin,
+  Mountain,
   Ruler,
   SlidersHorizontal,
   Sprout,
@@ -12,18 +13,26 @@ import {
 import {
   SOTARA_PLOT_METADATA,
   formatCardinalFromAzimuth,
+  type ErosionAssessment,
   type GpsCoord,
+  type ObstacleKind,
   type PlotVertex,
   type Point2D,
   type PolygonMetrics,
+  type SolarConfig,
+  type SolarExposureSummary,
+  type SolarPositionResult,
+  type TerrainObstacle,
+  type TerrainSlopeConfig,
   type TriangulationInput,
 } from '../geo';
 import type { PlantNode, PlantingConfig, PlantingLayoutResult } from '../layout';
 import type { StructureConfig, TrellisStructureSummary } from '../structure';
 import { PlantLayoutPanel } from './PlantLayoutPanel';
+import { RealismPanel } from './RealismPanel';
 import { StructurePanel } from './StructurePanel';
 
-export type SidebarTab = 'structure' | 'layout' | 'terrain';
+export type SidebarTab = 'realism' | 'structure' | 'layout' | 'terrain';
 
 interface ControlSidebarProps {
   activeTab: SidebarTab;
@@ -57,6 +66,24 @@ interface ControlSidebarProps {
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
   onChangeStructureConfig: (patch: Partial<StructureConfig>) => void;
+  // Realismo de terreno (Paso 5)
+  slopeConfig: TerrainSlopeConfig;
+  onChangeSlopeConfig: (patch: Partial<TerrainSlopeConfig>) => void;
+  erosion: ErosionAssessment;
+  onAlignRowsToContour: (recommendedAngleDeg: number) => void;
+  obstacles: TerrainObstacle[];
+  placingObstacleKind: ObstacleKind | null;
+  onChangePlacingObstacleKind: (kind: ObstacleKind | null) => void;
+  onQuickAddObstacle: (kind: ObstacleKind) => void;
+  onUpdateObstacleRadius: (id: string, radiusM: number) => void;
+  onRemoveObstacle: (id: string) => void;
+  solarConfig: SolarConfig;
+  onChangeSolarConfig: (patch: Partial<SolarConfig>) => void;
+  solarPos: SolarPositionResult;
+  solarExposure: SolarExposureSummary;
+  isSunPlaying: boolean;
+  onToggleSunPlaying: () => void;
+  isTapeCalibrated: boolean;
 }
 
 type CoordTab = 'local' | 'gps';
@@ -90,6 +117,23 @@ export function ControlSidebar({
   selectedPostId,
   onSelectPost,
   onChangeStructureConfig,
+  slopeConfig,
+  onChangeSlopeConfig,
+  erosion,
+  onAlignRowsToContour,
+  obstacles,
+  placingObstacleKind,
+  onChangePlacingObstacleKind,
+  onQuickAddObstacle,
+  onUpdateObstacleRadius,
+  onRemoveObstacle,
+  solarConfig,
+  onChangeSolarConfig,
+  solarPos,
+  solarExposure,
+  isSunPlaying,
+  onToggleSunPlaying,
+  isTapeCalibrated,
 }: ControlSidebarProps) {
   const [coordTab, setCoordTab] = useState<CoordTab>('local');
   const [edgeDrafts, setEdgeDrafts] = useState<string[]>(() =>
@@ -125,7 +169,8 @@ export function ControlSidebar({
       s23: Number(triDraft.s23),
       s34: Number(triDraft.s34),
       s41: Number(triDraft.s41),
-      d13: Number(triDraft.d13),
+      diagonal: 'P1-P3',
+      diagonalLength: Number(triDraft.d13),
     });
     if (!res.ok) {
       setTriError(res.error ?? 'Las medidas ingresadas no forman un polígono válido.');
@@ -135,75 +180,93 @@ export function ControlSidebar({
   };
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-slate-200 bg-white lg:w-[370px] xl:w-[395px]">
-      {/* Pestañas superiores: Estructura / Siembra / Terreno */}
+    <aside className="flex h-full w-full flex-col border-r border-slate-200 bg-white lg:w-[375px] xl:w-[400px]">
+      {/* Pestañas superiores: Realismo / Estructura / Siembra / Terreno */}
       <div className="border-b border-slate-200 bg-slate-50/80 p-2">
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-200/70 p-1">
+        <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-200/70 p-1">
+          <button
+            type="button"
+            onClick={() => onChangeTab('realism')}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
+              activeTab === 'realism'
+                ? 'bg-white text-emerald-950 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Mountain className="h-3.5 w-3.5 text-emerald-700" />
+            <span>Realismo</span>
+          </button>
+
           <button
             type="button"
             onClick={() => onChangeTab('structure')}
-            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11.5px] font-bold transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
               activeTab === 'structure'
                 ? 'bg-white text-amber-950 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Construction className="h-3.5 w-3.5 text-amber-800" />
-            <span>Estructura</span>
-            <span
-              className={`font-mono-tabular rounded-full px-1.5 py-0.5 text-[9.5px] font-bold ${
-                structure.stats.hasCriticalAlerts
-                  ? 'bg-red-100 text-red-700'
-                  : 'bg-amber-100 text-amber-900'
-              }`}
-            >
-              {structure.stats.totalPosts}
-            </span>
+            <span>Postes ({structure.stats.totalPosts})</span>
           </button>
 
           <button
             type="button"
             onClick={() => onChangeTab('layout')}
-            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11.5px] font-bold transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
               activeTab === 'layout'
                 ? 'bg-white text-emerald-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Sprout className="h-3.5 w-3.5 text-emerald-700" />
-            <span>Siembra</span>
-            <span
-              className={`font-mono-tabular rounded-full px-1.5 py-0.5 text-[9.5px] font-bold ${
-                plantingLayout.stats.hasOverlapAlert
-                  ? 'bg-amber-100 text-amber-800'
-                  : 'bg-emerald-100 text-emerald-800'
-              }`}
-            >
-              {plantingLayout.stats.activeCount}
-            </span>
+            <span>Siembra ({plantingLayout.stats.activeCount})</span>
           </button>
 
           <button
             type="button"
             onClick={() => onChangeTab('terrain')}
-            className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11.5px] font-bold transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
               activeTab === 'terrain'
-                ? 'bg-white text-emerald-900 shadow-xs'
+                ? 'bg-white text-teal-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <MapPin className="h-3.5 w-3.5 text-teal-700" />
-            <span>Terreno</span>
-            <span className="font-mono-tabular rounded-full bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-700">
-              {metrics.areaM2.toFixed(0)}
-            </span>
+            <span>Lote ({metrics.areaM2.toFixed(0)}m²)</span>
           </button>
         </div>
       </div>
 
       {/* Contenido scrollable de la pestaña activa */}
       <div className="flex-1 overflow-y-auto p-3.5">
-        {activeTab === 'structure' ? (
+        {activeTab === 'realism' ? (
+          <RealismPanel
+            slopeConfig={slopeConfig}
+            onChangeSlopeConfig={onChangeSlopeConfig}
+            erosion={erosion}
+            onAlignRowsToContour={onAlignRowsToContour}
+            minPostLengthM={structure.stats.minPostLengthM}
+            maxPostLengthM={structure.stats.maxPostLengthM}
+            obstacles={obstacles}
+            placingObstacleKind={placingObstacleKind}
+            onChangePlacingObstacleKind={onChangePlacingObstacleKind}
+            onQuickAddObstacle={onQuickAddObstacle}
+            onUpdateObstacleRadius={onUpdateObstacleRadius}
+            onRemoveObstacle={onRemoveObstacle}
+            excludedPlantsCount={plantingLayout.stats.excludedByObstaclesCount}
+            adjustedPostsCount={structure.stats.postsAdjustedByObstacles}
+            solarConfig={solarConfig}
+            onChangeSolarConfig={onChangeSolarConfig}
+            solarPos={solarPos}
+            solarExposure={solarExposure}
+            isSunPlaying={isSunPlaying}
+            onToggleSunPlaying={onToggleSunPlaying}
+            metrics={metrics}
+            isTapeCalibrated={isTapeCalibrated}
+            onApplyCalibration={onApplyTriangulation}
+          />
+        ) : activeTab === 'structure' ? (
           <StructurePanel
             config={structureConfig}
             structure={structure}

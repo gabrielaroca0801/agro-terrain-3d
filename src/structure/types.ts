@@ -27,12 +27,16 @@ export interface PostSpec {
   pos: Point2D;
   /** Diámetro recomendado del poste en cm (esquina/cabecera más gruesos) */
   diameterCm: number;
-  /** Altura libre sobre el terreno (m) */
+  /** Altura libre sobre el terreno (m) — en techo nivelado crece cuesta abajo */
   heightM: number;
   /** Profundidad de enterrado (m) */
   embedDepthM: number;
   /** Longitud total del poste = heightM + embedDepthM (m) */
   totalLengthM: number;
+  /** Elevación del terreno en la base del poste respecto al centroide del lote (m) */
+  groundY: number;
+  /** Elevación del techo de alambre en la cabeza del poste (m) */
+  roofY: number;
   /** Índice del surco si pertenece a un surco de cultivo */
   rowIndex: number | null;
   /** Área tributaria estimada del techo soportada por este poste (m²) */
@@ -108,5 +112,8 @@ export interface TrellisStructureSummary {
     criticalPostCount: number;
     criticalSpanCount: number;
     hasCriticalAlerts: boolean;
+    postsAdjustedByObstacles: number;
+    minPostLengthM: number;
+    maxPostLengthM: number;
   };
 }
