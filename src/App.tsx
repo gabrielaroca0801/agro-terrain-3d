@@ -1,5 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
-import { ControlSidebar, HeaderBar, PlotCanvas2D, type SnapStepM } from './components';
+import {
+  ControlSidebar,
+  HeaderBar,
+  PlotCanvas2D,
+  type SidebarTab,
+  type SnapStepM,
+} from './components';
 import {
   SOTARA_DEFAULT_VERTICES,
   SOTARA_PLOT_METADATA,
@@ -16,6 +22,12 @@ import {
   type Point2D,
   type TriangulationInput,
 } from './geo';
+import {
+  DEFAULT_PLANTING_CONFIG,
+  computePlantingLayout,
+  type PlantOverrideMap,
+  type PlantingConfig,
+} from './layout';
 
 function createInitialGeoState(): {
   frame: LocalFrame;
@@ -37,26 +49,32 @@ function createInitialGeoState(): {
 export function App() {
   const initial = useMemo(() => createInitialGeoState(), []);
 
+  // Estado geográfico (Paso 1)
   const [frame, setFrame] = useState<LocalFrame>(initial.frame);
-  /** Posiciones locales base (antes de aplicar el slider de desplazamiento de P4) */
   const [baseLocalPoints, setBaseLocalPoints] = useState<Point2D[]>(initial.baseLocalPoints);
-  /** Slider específico de P4 (Foto 3): desplazamiento hacia el Sur / afuera (+Y) en metros */
   const [p4SouthOffsetM, setP4SouthOffsetM] = useState<number>(initial.p4SouthOffsetM);
+  const [selectedVertexIndex, setSelectedVertexIndex] = useState<number | null>(null);
 
-  const [selectedVertexIndex, setSelectedVertexIndex] = useState<number | null>(3);
+  // Estado de distribución agronómica (Paso 2)
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('layout');
+  const [plantingConfig, setPlantingConfig] = useState<PlantingConfig>(DEFAULT_PLANTING_CONFIG);
+  const [plantOverrides, setPlantOverrides] = useState<PlantOverrideMap>({});
+  const [selectedPlantKey, setSelectedPlantKey] = useState<string | null>(null);
+
+  // Capas del lienzo 2D
   const [showGrid, setShowGrid] = useState(true);
-  const [showDiagonals, setShowDiagonals] = useState(true);
+  const [showDiagonals, setShowDiagonals] = useState(false);
   const [showGpsReference, setShowGpsReference] = useState(true);
+  const [showPlants, setShowPlants] = useState(true);
+  const [showCanopies, setShowCanopies] = useState(true);
   const [snapStepM, setSnapStepM] = useState<SnapStepM>(0.1);
 
-  // Polígono de referencia GPS original (proyectado en el marco activo)
   const rawGpsLocalPoints = useMemo(
     () => SOTARA_DEFAULT_VERTICES.map((v) => gpsToLocal(v.gps, frame)),
     [frame],
   );
   const rawAreaM2 = useMemo(() => polygonArea(rawGpsLocalPoints), [rawGpsLocalPoints]);
 
-  // Posiciones locales efectivas aplicando el slider de P4
   const effectiveLocalPoints = useMemo(
     () =>
       baseLocalPoints.map((pt, idx) =>
@@ -65,7 +83,6 @@ export function App() {
     [baseLocalPoints, p4SouthOffsetM],
   );
 
-  // Vértices completos con coordenadas locales (m) y GPS inverso (lat, lng)
   const vertices: PlotVertex[] = useMemo(
     () =>
       SOTARA_DEFAULT_VERTICES.map((seed, idx) => {
@@ -92,23 +109,29 @@ export function App() {
     [effectiveLocalPoints, frame],
   );
 
-  // Verifica si P1 está en (0,0) y P2 sobre el eje +X (y = 0)
+  // Distribución automática de plantas dentro del polígono
+  const plantingLayout = useMemo(
+    () => computePlantingLayout(effectiveLocalPoints, plantingConfig, plantOverrides),
+    [effectiveLocalPoints, plantingConfig, plantOverrides],
+  );
+
+  const selectedPlant = useMemo(
+    () => plantingLayout.plants.find((p) => p.slotKey === selectedPlantKey) ?? null,
+    [plantingLayout.plants, selectedPlantKey],
+  );
+
   const isFrameAlignedToP1P2 = useMemo(() => {
     const p1 = effectiveLocalPoints[0];
     const p2 = effectiveLocalPoints[1];
-    return (
-      Math.hypot(p1.x, p1.y) < 0.01 &&
-      Math.abs(p2.y) < 0.01 &&
-      p2.x > 0
-    );
+    return Math.hypot(p1.x, p1.y) < 0.01 && Math.abs(p2.y) < 0.01 && p2.x > 0;
   }, [effectiveLocalPoints]);
 
+  // Handlers de terreno (Paso 1)
   const handleUpdateVertexLocal = useCallback(
     (idx: number, nextPos: Point2D) => {
       setBaseLocalPoints((prev) =>
         prev.map((pt, i) => {
           if (i !== idx) return pt;
-          // Mantener consistencia sin saltos con el slider de P4
           if (idx === 3) {
             return { x: nextPos.x, y: nextPos.y - p4SouthOffsetM };
           }
@@ -145,8 +168,6 @@ export function App() {
       if (!result.ok) {
         return { ok: false, error: result.error };
       }
-      // Al reconstruir por decámetro exacto, reiniciamos el offset del slider a 0
-      // para que las coordenadas exactas coincidan 1:1 con las medidas tomadas.
       setP4SouthOffsetM(0);
       setBaseLocalPoints(result.points);
       return { ok: true };
@@ -169,12 +190,82 @@ export function App() {
     );
   }, [effectiveLocalPoints, frame, p4SouthOffsetM]);
 
+  // Handlers de siembra (Paso 2)
+  const handleChangePlantingConfig = useCallback((patch: Partial<PlantingConfig>) => {
+    setPlantingConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleTogglePlantActive = useCallback((slotKey: string) => {
+    setPlantOverrides((prev) => {
+      const curr = prev[slotKey];
+      const nextActive = !(curr?.active ?? true);
+      return {
+        ...prev,
+        [slotKey]: { ...curr, active: nextActive },
+      };
+    });
+  }, []);
+
+  const handleMovePlantTo = useCallback(
+    (slotKey: string, nextPos: Point2D) => {
+      const plant = plantingLayout.plants.find((p) => p.slotKey === slotKey);
+      if (!plant) return;
+      const offsetX = Number((nextPos.x - plant.basePos.x).toFixed(3));
+      const offsetY = Number((nextPos.y - plant.basePos.y).toFixed(3));
+      setPlantOverrides((prev) => ({
+        ...prev,
+        [slotKey]: { ...prev[slotKey], offsetX, offsetY },
+      }));
+    },
+    [plantingLayout.plants],
+  );
+
+  const handleNudgePlant = useCallback((slotKey: string, dxM: number, dyM: number) => {
+    setPlantOverrides((prev) => {
+      const curr = prev[slotKey];
+      return {
+        ...prev,
+        [slotKey]: {
+          ...curr,
+          offsetX: Number(((curr?.offsetX ?? 0) + dxM).toFixed(3)),
+          offsetY: Number(((curr?.offsetY ?? 0) + dyM).toFixed(3)),
+        },
+      };
+    });
+  }, []);
+
+  const handleResetPlantOverride = useCallback((slotKey: string) => {
+    setPlantOverrides((prev) => {
+      const next = { ...prev };
+      delete next[slotKey];
+      return next;
+    });
+  }, []);
+
+  const handleResetAllPlantOverrides = useCallback(() => {
+    setPlantOverrides({});
+  }, []);
+
+  const handleSelectPlant = useCallback((slotKey: string | null) => {
+    setSelectedPlantKey(slotKey);
+    if (slotKey !== null) {
+      setSidebarTab('layout');
+    }
+  }, []);
+
+  const handleSelectVertex = useCallback((idx: number | null) => {
+    setSelectedVertexIndex(idx);
+  }, []);
+
   const handleResetAll = useCallback(() => {
     const fresh = createInitialGeoState();
     setFrame(fresh.frame);
     setBaseLocalPoints(fresh.baseLocalPoints);
     setP4SouthOffsetM(fresh.p4SouthOffsetM);
-    setSelectedVertexIndex(3);
+    setPlantingConfig(DEFAULT_PLANTING_CONFIG);
+    setPlantOverrides({});
+    setSelectedVertexIndex(null);
+    setSelectedPlantKey(null);
   }, []);
 
   const handleExportJson = useCallback(() => {
@@ -194,25 +285,47 @@ export function App() {
         gps: { lat: Number(v.gps.lat.toFixed(7)), lng: Number(v.gps.lng.toFixed(7)) },
         internalAngleDeg: Number((metrics.angles[idx]?.angleDeg ?? 0).toFixed(2)),
       })),
-      edges: metrics.edges.map((e) => ({
-        edge: `${e.fromId}-${e.toId}`,
-        lengthM: Number(e.length.toFixed(3)),
-        azimuthDeg: Number(e.azimuthDeg.toFixed(2)),
-      })),
-      diagonals: metrics.diagonals.map((d) => ({
-        diagonal: d.id,
-        lengthM: Number(d.length.toFixed(3)),
-      })),
+      planting: {
+        preset: plantingConfig.preset,
+        cropZoneMode: plantingConfig.cropZoneMode,
+        resolvedParams: plantingLayout.resolved,
+        stats: plantingLayout.stats,
+        plants: plantingLayout.plants.map((p) => {
+          const gps = localToGps(p.pos, frame);
+          return {
+            code: p.code,
+            species: p.species,
+            row: p.rowIndex + 1,
+            col: p.colIndex + 1,
+            active: p.active,
+            localMeters: { x: Number(p.pos.x.toFixed(3)), y: Number(p.pos.y.toFixed(3)) },
+            gps: { lat: Number(gps.lat.toFixed(7)), lng: Number(gps.lng.toFixed(7)) },
+            manualShiftCm: p.manualShiftCm,
+            nearestNeighborDistM:
+              p.nearestNeighborDistM !== null ? Number(p.nearestNeighborDistM.toFixed(3)) : null,
+          };
+        }),
+      },
     };
 
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'lote-sotara-geo-2d.json';
+    a.download = 'lote-sotara-siembra-2d.json';
     a.click();
     URL.revokeObjectURL(url);
-  }, [frame.baselineAzimuthDeg, metrics, p4SouthOffsetM, vertices]);
+  }, [
+    frame,
+    metrics,
+    p4SouthOffsetM,
+    plantingConfig.cropZoneMode,
+    plantingConfig.preset,
+    plantingLayout.plants,
+    plantingLayout.resolved,
+    plantingLayout.stats,
+    vertices,
+  ]);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#f4f6f4]">
@@ -223,6 +336,10 @@ export function App() {
         onToggleDiagonals={() => setShowDiagonals((v) => !v)}
         showGpsReference={showGpsReference}
         onToggleGpsReference={() => setShowGpsReference((v) => !v)}
+        showPlants={showPlants}
+        onTogglePlants={() => setShowPlants((v) => !v)}
+        showCanopies={showCanopies}
+        onToggleCanopies={() => setShowCanopies((v) => !v)}
         snapStepM={snapStepM}
         onChangeSnapStep={setSnapStepM}
         onResetAll={handleResetAll}
@@ -231,19 +348,29 @@ export function App() {
 
       <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <ControlSidebar
+          activeTab={sidebarTab}
+          onChangeTab={setSidebarTab}
           vertices={vertices}
           metrics={metrics}
           rawAreaM2={rawAreaM2}
           p4SouthOffsetM={p4SouthOffsetM}
           onChangeP4SouthOffset={setP4SouthOffsetM}
           selectedVertexIndex={selectedVertexIndex}
-          onSelectVertex={setSelectedVertexIndex}
+          onSelectVertex={handleSelectVertex}
           onEditVertexLocal={handleUpdateVertexLocal}
           onEditVertexGps={handleUpdateVertexGps}
           onEditEdgeLength={handleEditEdgeLength}
           onApplyTriangulation={handleApplyTriangulation}
           isFrameAlignedToP1P2={isFrameAlignedToP1P2}
           onRealignFrameToP1P2={handleRealignFrameToP1P2}
+          plantingConfig={plantingConfig}
+          plantingLayout={plantingLayout}
+          selectedPlant={selectedPlant}
+          onChangePlantingConfig={handleChangePlantingConfig}
+          onTogglePlantActive={handleTogglePlantActive}
+          onNudgePlant={handleNudgePlant}
+          onResetPlantOverride={handleResetPlantOverride}
+          onResetAllPlantOverrides={handleResetAllPlantOverrides}
         />
 
         <section className="relative min-h-[420px] flex-1">
@@ -254,11 +381,19 @@ export function App() {
             frame={frame}
             p4SouthOffsetM={p4SouthOffsetM}
             selectedVertexIndex={selectedVertexIndex}
-            onSelectVertex={setSelectedVertexIndex}
+            onSelectVertex={handleSelectVertex}
             onDragVertex={handleUpdateVertexLocal}
+            plantingLayout={plantingLayout}
+            selectedPlantKey={selectedPlantKey}
+            onSelectPlant={handleSelectPlant}
+            onTogglePlantActive={handleTogglePlantActive}
+            onMovePlantTo={handleMovePlantTo}
+            onResetPlantOverride={handleResetPlantOverride}
             showGrid={showGrid}
             showDiagonals={showDiagonals}
             showGpsReference={showGpsReference}
+            showPlants={showPlants}
+            showCanopies={showCanopies}
             snapStepM={snapStepM}
           />
         </section>

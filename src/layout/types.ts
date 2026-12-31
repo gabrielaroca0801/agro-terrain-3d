@@ -1,32 +1,117 @@
 import type { Point2D } from '../geo';
 
-/**
- * Tipos base para el Paso 2: algoritmos de distribución agronómica de plantas
- * de maracuyá / granadilla dentro del polígono proyectado.
- */
 export type CropSpecies = 'maracuya' | 'granadilla';
 
+export type CropZoneMode = 'maracuya_only' | 'granadilla_only' | 'split_blocks';
+
+export type PlantingPattern = 'grid' | 'staggered';
+
+export type DensityPresetId = 'optimal_3x3' | 'target_35_40' | 'custom';
+
+export type OverlapSeverity = 'none' | 'warning' | 'danger';
+
 export interface PlantingConfig {
-  species: CropSpecies;
-  /** Distancia entre surcos (m), típico 3.0 - 4.0 m en emparrado */
-  rowSpacingM: number;
-  /** Distancia entre plantas en el surco (m), típico 3.0 - 5.0 m */
+  preset: DensityPresetId;
+  /** Distancia entre plantas dentro del surco (m) */
   plantSpacingM: number;
-  /** Retiro perimetral interno respecto al borde del lote (m) */
-  borderMarginM: number;
-  /** Ángulo de orientación de los surcos respecto al eje +X (grados) */
+  /** Distancia entre surcos (m) */
+  rowSpacingM: number;
+  /** Patrón de siembra: cuadrícula o tresbolillo (triángulo) */
+  pattern: PlantingPattern;
+  /** Ángulo de rotación de los surcos respecto al eje +X (grados) */
   rowAngleDeg: number;
+  /** Margen perimetral desde los bordes del lote para paso y tensores (m) */
+  borderMarginM: number;
+  /** Distribución de cultivos: solo Maracuyá, solo Granadilla o 2 bloques separados por surco */
+  cropZoneMode: CropZoneMode;
+  /** Fracción de surcos asignados a Maracuyá cuando cropZoneMode === 'split_blocks' (0..1) */
+  maracuyaRowRatio: number;
+  /** Radio visual de copa adulta (m), típico 1.20 m (diámetro 2.4 m) */
+  canopyRadiusM: number;
 }
 
+export interface PlantOverride {
+  /** Si es false, la planta está desactivada (piedra, tronco, encharcamiento, etc.) */
+  active?: boolean;
+  /** Desplazamiento manual en X respecto a su posición teórica (m) */
+  offsetX?: number;
+  /** Desplazamiento manual en Y respecto a su posición teórica (m) */
+  offsetY?: number;
+}
+
+export type PlantOverrideMap = Record<string, PlantOverride>;
+
 export interface PlantNode {
-  id: string;
+  /** Clave geométrica estable de grilla (ej. "r0_c2") para conservar ajustes manuales */
+  slotKey: string;
+  /** Código visible numerado por cultivo (ej. "M-01", "G-01") */
+  code: string;
+  species: CropSpecies;
   rowIndex: number;
   colIndex: number;
+  /** Posición calculada por el algoritmo antes del ajuste manual */
+  basePos: Point2D;
+  /** Posición final real en metros locales */
   pos: Point2D;
+  /** Planta activa en el diseño (true) o desactivada por obstáculo en campo (false) */
+  active: boolean;
+  /** Indica si fue desplazada manualmente respecto a basePos */
+  isMoved: boolean;
+  /** Magnitud del desplazamiento manual en centímetros */
+  manualShiftCm: number;
+  /** Distancia a la planta activa más cercana (m), null si no hay otra planta activa */
+  nearestNeighborDistM: number | null;
+  /** Nivel de alerta por cercanía de copas (< 2.3m warning, < 2.0m danger) */
+  overlapSeverity: OverlapSeverity;
+}
+
+export interface OverlapPair {
+  plantAKey: string;
+  plantBKey: string;
+  codeA: string;
+  codeB: string;
+  posA: Point2D;
+  posB: Point2D;
+  distanceM: number;
+  severity: Exclude<OverlapSeverity, 'none'>;
+}
+
+export interface PlantingRowLine {
+  rowIndex: number;
+  species: CropSpecies;
+  points: Point2D[];
+}
+
+export interface ResolvedLayoutParams {
+  plantSpacingM: number;
+  rowSpacingM: number;
+  pattern: PlantingPattern;
+  rowAngleDeg: number;
+  borderMarginM: number;
 }
 
 export interface PlantingLayoutResult {
   config: PlantingConfig;
+  resolved: ResolvedLayoutParams;
+  /** Polígono interior aproximado del retiro perimetral (para guía visual en 2D) */
+  insetPolygon: Point2D[];
   plants: PlantNode[];
-  densityPlantsPerHa: number;
+  rows: PlantingRowLine[];
+  overlaps: OverlapPair[];
+  stats: {
+    totalGenerated: number;
+    activeCount: number;
+    disabledCount: number;
+    movedCount: number;
+    maracuyaCount: number;
+    granadillaCount: number;
+    maracuyaRows: number;
+    granadillaRows: number;
+    totalRows: number;
+    densityPlantsPerHa: number;
+    minNeighborDistM: number | null;
+    warningPairCount: number;
+    dangerPairCount: number;
+    hasOverlapAlert: boolean;
+  };
 }

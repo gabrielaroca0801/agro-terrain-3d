@@ -1,0 +1,603 @@
+import { distance2D, polygonArea, polygonSignedArea, type Point2D } from '../geo';
+import type {
+  CropSpecies,
+  OverlapPair,
+  OverlapSeverity,
+  PlantNode,
+  PlantOverrideMap,
+  PlantingConfig,
+  PlantingLayoutResult,
+  PlantingPattern,
+  PlantingRowLine,
+  ResolvedLayoutParams,
+} from './types';
+
+export const OVERLAP_WARNING_THRESHOLD_M = 2.3;
+export const OVERLAP_DANGER_THRESHOLD_M = 2.0;
+export const DEFAULT_CANOPY_RADIUS_M = 1.2;
+export const DEFAULT_BORDER_MARGIN_M = 1.2;
+
+export const DEFAULT_PLANTING_CONFIG: PlantingConfig = {
+  preset: 'target_35_40',
+  plantSpacingM: 2.55,
+  rowSpacingM: 2.25,
+  pattern: 'staggered',
+  rowAngleDeg: 0,
+  borderMarginM: DEFAULT_BORDER_MARGIN_M,
+  cropZoneMode: 'maracuya_only',
+  maracuyaRowRatio: 0.5,
+  canopyRadiusM: DEFAULT_CANOPY_RADIUS_M,
+};
+
+/**
+ * Comprueba si un punto está dentro o sobre el borde de un polígono (ray-casting).
+ */
+export function isPointInPolygon(point: Point2D, polygon: Point2D[]): boolean {
+  const n = polygon.length;
+  if (n < 3) return false;
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+
+    const intersects =
+      yi > point.y !== yj > point.y &&
+      point.x < ((xj - xi) * (point.y - yi)) / (yj - yi + 1e-15) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Distancia euclidiana mínima desde un punto `p` hasta el segmento `a -> b`.
+ */
+export function distancePointToSegment(p: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-12) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+  const projX = a.x + t * dx;
+  const projY = a.y + t * dy;
+  return Math.hypot(p.x - projX, p.y - projY);
+}
+
+/**
+ * Distancia mínima de un punto hacia cualquiera de los bordes del polígono.
+ */
+export function distancePointToPolygonBoundary(point: Point2D, polygon: Point2D[]): number {
+  const n = polygon.length;
+  if (n < 2) return Infinity;
+  let minD = Infinity;
+  for (let i = 0; i < n; i++) {
+    const d = distancePointToSegment(point, polygon[i], polygon[(i + 1) % n]);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+/**
+ * Comprueba si un punto está dentro de la zona efectiva de siembra
+ * (adentro del polígono y al menos a `marginM` metros de cada borde).
+ */
+export function isInsidePlantableZone(
+  point: Point2D,
+  polygon: Point2D[],
+  marginM: number,
+): boolean {
+  if (!isPointInPolygon(point, polygon)) return false;
+  if (marginM <= 0) return true;
+  return distancePointToPolygonBoundary(point, polygon) >= marginM - 1e-5;
+}
+
+/**
+ * Calcula el polígono interior recortado a una distancia `marginM` hacia adentro
+ * mediante recorte por semiplanos (Sutherland-Hodgman). Funciona con exactitud para
+ * polígonos convexos y devuelve [] si el retiro consume todo el polígono.
+ */
+export function computeInsetPolygon(polygon: Point2D[], marginM: number): Point2D[] {
+  const n = polygon.length;
+  if (n < 3) return [];
+  if (marginM <= 1e-5) return polygon.map((p) => ({ ...p }));
+
+  const signedArea = polygonSignedArea(polygon);
+  if (Math.abs(signedArea) < 1e-6) return [];
+  const isClockwiseYDown = signedArea > 0;
+
+  let clipped = polygon.map((p) => ({ ...p }));
+
+  for (let i = 0; i < n; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-9) continue;
+
+    // Normal unitaria apuntando hacia el interior del polígono (en coords Y-abajo)
+    // En sentido horario visual (signedArea > 0), la normal interior es (-dy/len, dx/len)
+    const nx = isClockwiseYDown ? -dy / len : dy / len;
+    const ny = isClockwiseYDown ? dx / len : -dx / len;
+
+    // Semiplano desplazado hacia adentro: (P - A) · n >= marginM
+    const evalSigned = (p: Point2D) => (p.x - a.x) * nx + (p.y - a.y) * ny - marginM;
+
+    const output: Point2D[] = [];
+    for (let j = 0; j < clipped.length; j++) {
+      const curr = clipped[j];
+      const prev = clipped[(j - 1 + clipped.length) % clipped.length];
+      const dCurr = evalSigned(curr);
+      const dPrev = evalSigned(prev);
+      const currIn = dCurr >= -1e-7;
+      const prevIn = dPrev >= -1e-7;
+
+      if (currIn !== prevIn) {
+        const denom = dPrev - dCurr;
+        if (Math.abs(denom) > 1e-12) {
+          const t = dPrev / denom;
+          output.push({
+            x: prev.x + t * (curr.x - prev.x),
+            y: prev.y + t * (curr.y - prev.y),
+          });
+        }
+      }
+      if (currIn) {
+        output.push(curr);
+      }
+    }
+
+    clipped = output;
+    if (clipped.length < 3) return [];
+  }
+
+  return clipped;
+}
+
+interface RawSlot {
+  rowIndex: number;
+  colIndex: number;
+  pos: Point2D;
+}
+
+/**
+ * Genera una malla de puntos candidatos dentro de la zona efectiva del polígono,
+ * optimizando el centrado de fase (offset en u y v) para aprovechar el terreno de forma
+ * simétrica y maximizar la cantidad de plantas válidas.
+ */
+function generateCandidateSlots(
+  polygon: Point2D[],
+  plantSpacingM: number,
+  rowSpacingM: number,
+  pattern: PlantingPattern,
+  rowAngleDeg: number,
+  borderMarginM: number,
+): RawSlot[] {
+  if (polygon.length < 3 || plantSpacingM < 0.5 || rowSpacingM < 0.5) {
+    return [];
+  }
+
+  const rad = (rowAngleDeg * Math.PI) / 180;
+  const ux = Math.cos(rad);
+  const uy = Math.sin(rad);
+  const vx = -uy;
+  const vy = ux;
+
+  // Proyectar vértices del polígono al sistema rotado (u, v)
+  let uMin = Infinity;
+  let uMax = -Infinity;
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  for (const p of polygon) {
+    const u = p.x * ux + p.y * uy;
+    const v = p.x * vx + p.y * vy;
+    if (u < uMin) uMin = u;
+    if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+
+  const toWorld = (u: number, v: number): Point2D => ({
+    x: u * ux + v * vx,
+    y: u * uy + v * vy,
+  });
+
+  // Búsqueda rápida de mejor fase (5x5) para centrar la grilla dentro del polígono
+  const phaseSteps = 5;
+  let bestSlots: RawSlot[] = [];
+  let bestScore = -Infinity;
+
+  for (let pu = 0; pu < phaseSteps; pu++) {
+    for (let pv = 0; pv < phaseSteps; pv++) {
+      const uPhase = (pu / phaseSteps) * plantSpacingM;
+      const vPhase = (pv / phaseSteps) * rowSpacingM;
+
+      const uStart = uMin + uPhase;
+      const vStart = vMin + vPhase;
+      const rowsMap = new Map<number, { col: number; pos: Point2D }[]>();
+
+      let rowCounter = 0;
+      for (let v = vStart; v <= vMax + 1e-6; v += rowSpacingM) {
+        const staggerOffset = pattern === 'staggered' && rowCounter % 2 === 1 ? plantSpacingM * 0.5 : 0;
+        let colCounter = 0;
+        for (let u = uStart - plantSpacingM + staggerOffset; u <= uMax + 1e-6; u += plantSpacingM) {
+          const pt = toWorld(u, v);
+          if (isInsidePlantableZone(pt, polygon, borderMarginM)) {
+            let rowArr = rowsMap.get(rowCounter);
+            if (!rowArr) {
+              rowArr = [];
+              rowsMap.set(rowCounter, rowArr);
+            }
+            rowArr.push({ col: colCounter, pos: pt });
+          }
+          colCounter++;
+        }
+        rowCounter++;
+      }
+
+      // Re-indexar filas y columnas de forma contigua (0..R-1)
+      const orderedRowKeys = Array.from(rowsMap.keys()).sort((a, b) => a - b);
+      const slots: RawSlot[] = [];
+      let marginSum = 0;
+
+      orderedRowKeys.forEach((rk, normalizedRow) => {
+        const items = rowsMap.get(rk)!;
+        items.forEach((item, normalizedCol) => {
+          slots.push({
+            rowIndex: normalizedRow,
+            colIndex: normalizedCol,
+            pos: item.pos,
+          });
+          marginSum += distancePointToPolygonBoundary(item.pos, polygon);
+        });
+      });
+
+      // Priorizar más plantas y, en empate, mejor holgura respecto al borde (centrado)
+      const avgMargin = slots.length > 0 ? marginSum / slots.length : 0;
+      const score = slots.length * 1000 + avgMargin;
+      if (score > bestScore) {
+        bestScore = score;
+        bestSlots = slots;
+      }
+    }
+  }
+
+  return bestSlots;
+}
+
+/**
+ * Calcula la distancia mínima entre pares en una lista de posiciones.
+ */
+function computeMinPairDistance(points: Point2D[]): number {
+  let minD = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    for (let j = i + 1; j < points.length; j++) {
+      const d = distance2D(points[i], points[j]);
+      if (d < minD) minD = d;
+    }
+  }
+  return minD === Infinity ? 0 : minD;
+}
+
+/**
+ * Resuelve automáticamente el preset "Meta 35–40 plantas":
+ * explora separaciones entre 2.40 m y 2.70 m (cuadrícula y tresbolillo/triángulo)
+ * para ubicar entre 35 y 40 plántulas maximizando la distancia mínima real entre vecinos.
+ */
+export function solveTargetPlantCountPreset(
+  polygon: Point2D[],
+  borderMarginM: number,
+  rowAngleDeg: number,
+  targetMin = 35,
+  targetMax = 40,
+): ResolvedLayoutParams {
+  interface Candidate {
+    plantSpacingM: number;
+    rowSpacingM: number;
+    pattern: PlantingPattern;
+    count: number;
+    minNeighborDistM: number;
+  }
+
+  const candidates: Candidate[] = [];
+  const spacings: number[] = [];
+  for (let s = 2.7; s >= 2.399; s -= 0.05) {
+    spacings.push(Number(s.toFixed(2)));
+  }
+
+  for (const s of spacings) {
+    // 1) Cuadrícula s x s
+    const gridSlots = generateCandidateSlots(polygon, s, s, 'grid', rowAngleDeg, borderMarginM);
+    candidates.push({
+      plantSpacingM: s,
+      rowSpacingM: s,
+      pattern: 'grid',
+      count: gridSlots.length,
+      minNeighborDistM: computeMinPairDistance(gridSlots.map((sl) => sl.pos)),
+    });
+
+    // 2) Tresbolillo equilátero (distancia real igual a `s` en las 6 direcciones)
+    const triRow = Number((s * 0.866).toFixed(2));
+    const triSlots = generateCandidateSlots(
+      polygon,
+      s,
+      triRow,
+      'staggered',
+      rowAngleDeg,
+      borderMarginM,
+    );
+    candidates.push({
+      plantSpacingM: s,
+      rowSpacingM: triRow,
+      pattern: 'staggered',
+      count: triSlots.length,
+      minNeighborDistM: computeMinPairDistance(triSlots.map((sl) => sl.pos)),
+    });
+
+    // 3) Tresbolillo con surco igual a `s`
+    const stagEqSlots = generateCandidateSlots(
+      polygon,
+      s,
+      s,
+      'staggered',
+      rowAngleDeg,
+      borderMarginM,
+    );
+    candidates.push({
+      plantSpacingM: s,
+      rowSpacingM: s,
+      pattern: 'staggered',
+      count: stagEqSlots.length,
+      minNeighborDistM: computeMinPairDistance(stagEqSlots.map((sl) => sl.pos)),
+    });
+  }
+
+  const inRange = candidates.filter((c) => c.count >= targetMin && c.count <= targetMax);
+  const idealMid = (targetMin + targetMax) * 0.5;
+
+  if (inRange.length > 0) {
+    // Preferir mayor separación mínima entre plantas (menos riesgo de hongos) y luego más cerca del centro de 35-40
+    inRange.sort((a, b) => {
+      const distDiff = b.minNeighborDistM - a.minNeighborDistM;
+      if (Math.abs(distDiff) > 0.02) return distDiff;
+      return Math.abs(a.count - idealMid) - Math.abs(b.count - idealMid);
+    });
+    const best = inRange[0];
+    return {
+      plantSpacingM: best.plantSpacingM,
+      rowSpacingM: best.rowSpacingM,
+      pattern: best.pattern,
+      rowAngleDeg,
+      borderMarginM,
+    };
+  }
+
+  // Si el lote fue redimensionado drásticamente y ningún valor en 2.4–2.7m cae en 35–40,
+  // devolver el más cercano a la meta dentro del rango permitido.
+  candidates.sort((a, b) => {
+    const diffA = Math.abs(a.count - idealMid);
+    const diffB = Math.abs(b.count - idealMid);
+    if (diffA !== diffB) return diffA - diffB;
+    return b.minNeighborDistM - a.minNeighborDistM;
+  });
+
+  const fallback = candidates[0];
+  return {
+    plantSpacingM: fallback?.plantSpacingM ?? 2.55,
+    rowSpacingM: fallback?.rowSpacingM ?? 2.25,
+    pattern: fallback?.pattern ?? 'staggered',
+    rowAngleDeg,
+    borderMarginM,
+  };
+}
+
+function resolveParamsForConfig(
+  polygon: Point2D[],
+  config: PlantingConfig,
+): ResolvedLayoutParams {
+  if (config.preset === 'optimal_3x3') {
+    return {
+      plantSpacingM: 3.0,
+      rowSpacingM: 3.0,
+      pattern: 'grid',
+      rowAngleDeg: config.rowAngleDeg,
+      borderMarginM: config.borderMarginM,
+    };
+  }
+
+  if (config.preset === 'target_35_40') {
+    return solveTargetPlantCountPreset(polygon, config.borderMarginM, config.rowAngleDeg);
+  }
+
+  return {
+    plantSpacingM: config.plantSpacingM,
+    rowSpacingM: config.rowSpacingM,
+    pattern: config.pattern,
+    rowAngleDeg: config.rowAngleDeg,
+    borderMarginM: config.borderMarginM,
+  };
+}
+
+function getSpeciesForRow(
+  rowIndex: number,
+  totalRows: number,
+  mode: PlantingConfig['cropZoneMode'],
+  maracuyaRowRatio: number,
+): CropSpecies {
+  if (mode === 'maracuya_only') return 'maracuya';
+  if (mode === 'granadilla_only') return 'granadilla';
+  if (totalRows <= 1) return 'maracuya';
+
+  // División estricta por surcos completos para nunca mezclar especies en la misma fila
+  const maracuyaRowCount = Math.max(
+    1,
+    Math.min(totalRows - 1, Math.round(totalRows * maracuyaRowRatio)),
+  );
+  return rowIndex < maracuyaRowCount ? 'maracuya' : 'granadilla';
+}
+
+function formatPlantCode(species: CropSpecies, indexOneBased: number): string {
+  const prefix = species === 'maracuya' ? 'M' : 'G';
+  return `${prefix}-${String(indexOneBased).padStart(2, '0')}`;
+}
+
+/**
+ * Motor principal de distribución agronómica de plantas sobre el polígono local (en metros).
+ */
+export function computePlantingLayout(
+  polygon: Point2D[],
+  config: PlantingConfig,
+  overrides: PlantOverrideMap = {},
+): PlantingLayoutResult {
+  const resolved = resolveParamsForConfig(polygon, config);
+  const insetPolygon = computeInsetPolygon(polygon, resolved.borderMarginM);
+
+  const rawSlots = generateCandidateSlots(
+    polygon,
+    resolved.plantSpacingM,
+    resolved.rowSpacingM,
+    resolved.pattern,
+    resolved.rowAngleDeg,
+    resolved.borderMarginM,
+  );
+
+  const totalRows =
+    rawSlots.length > 0 ? Math.max(...rawSlots.map((s) => s.rowIndex)) + 1 : 0;
+
+  let maracuyaSeq = 0;
+  let granadillaSeq = 0;
+
+  const plants: PlantNode[] = rawSlots.map((slot) => {
+    const slotKey = `r${slot.rowIndex}_c${slot.colIndex}`;
+    const species = getSpeciesForRow(
+      slot.rowIndex,
+      totalRows,
+      config.cropZoneMode,
+      config.maracuyaRowRatio,
+    );
+    const seq = species === 'maracuya' ? ++maracuyaSeq : ++granadillaSeq;
+    const ov = overrides[slotKey];
+    const active = ov?.active ?? true;
+    const offsetX = ov?.offsetX ?? 0;
+    const offsetY = ov?.offsetY ?? 0;
+    const shiftM = Math.hypot(offsetX, offsetY);
+
+    return {
+      slotKey,
+      code: formatPlantCode(species, seq),
+      species,
+      rowIndex: slot.rowIndex,
+      colIndex: slot.colIndex,
+      basePos: slot.pos,
+      pos: { x: slot.pos.x + offsetX, y: slot.pos.y + offsetY },
+      active,
+      isMoved: shiftM > 0.005,
+      manualShiftCm: Math.round(shiftM * 100),
+      nearestNeighborDistM: null,
+      overlapSeverity: 'none',
+    };
+  });
+
+  // Análisis de distancias y alertas de solapamiento (< 2.3 m) solo entre plantas activas
+  const activePlants = plants.filter((p) => p.active);
+  const overlaps: OverlapPair[] = [];
+  let globalMinDist: number | null = null;
+
+  for (let i = 0; i < activePlants.length; i++) {
+    const a = activePlants[i];
+    for (let j = i + 1; j < activePlants.length; j++) {
+      const b = activePlants[j];
+      const dist = distance2D(a.pos, b.pos);
+
+      if (globalMinDist === null || dist < globalMinDist) {
+        globalMinDist = dist;
+      }
+      if (a.nearestNeighborDistM === null || dist < a.nearestNeighborDistM) {
+        a.nearestNeighborDistM = dist;
+      }
+      if (b.nearestNeighborDistM === null || dist < b.nearestNeighborDistM) {
+        b.nearestNeighborDistM = dist;
+      }
+
+      if (dist < OVERLAP_WARNING_THRESHOLD_M) {
+        const severity: Exclude<OverlapSeverity, 'none'> =
+          dist < OVERLAP_DANGER_THRESHOLD_M ? 'danger' : 'warning';
+        overlaps.push({
+          plantAKey: a.slotKey,
+          plantBKey: b.slotKey,
+          codeA: a.code,
+          codeB: b.code,
+          posA: a.pos,
+          posB: b.pos,
+          distanceM: dist,
+          severity,
+        });
+
+        // Escalar severidad en ambos nodos (danger prevalece sobre warning)
+        if (severity === 'danger' || a.overlapSeverity === 'none') {
+          a.overlapSeverity = severity;
+        }
+        if (severity === 'danger' || b.overlapSeverity === 'none') {
+          b.overlapSeverity = severity;
+        }
+      }
+    }
+  }
+
+  // Construir líneas guía por surco
+  const rowsByIdx = new Map<number, { species: CropSpecies; points: Point2D[] }>();
+  for (const p of plants) {
+    let r = rowsByIdx.get(p.rowIndex);
+    if (!r) {
+      r = { species: p.species, points: [] };
+      rowsByIdx.set(p.rowIndex, r);
+    }
+    r.points.push(p.basePos);
+  }
+  const rows: PlantingRowLine[] = Array.from(rowsByIdx.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([rowIndex, val]) => ({
+      rowIndex,
+      species: val.species,
+      points: val.points,
+    }));
+
+  const maracuyaCount = activePlants.filter((p) => p.species === 'maracuya').length;
+  const granadillaCount = activePlants.filter((p) => p.species === 'granadilla').length;
+  const maracuyaRows = rows.filter((r) => r.species === 'maracuya').length;
+  const granadillaRows = rows.filter((r) => r.species === 'granadilla').length;
+  const disabledCount = plants.length - activePlants.length;
+  const movedCount = plants.filter((p) => p.isMoved).length;
+
+  const plotAreaM2 = polygonArea(polygon);
+  const densityPlantsPerHa = plotAreaM2 > 1 ? (activePlants.length / plotAreaM2) * 10000 : 0;
+
+  const warningPairCount = overlaps.filter((o) => o.severity === 'warning').length;
+  const dangerPairCount = overlaps.filter((o) => o.severity === 'danger').length;
+
+  return {
+    config,
+    resolved,
+    insetPolygon,
+    plants,
+    rows,
+    overlaps,
+    stats: {
+      totalGenerated: plants.length,
+      activeCount: activePlants.length,
+      disabledCount,
+      movedCount,
+      maracuyaCount,
+      granadillaCount,
+      maracuyaRows,
+      granadillaRows,
+      totalRows: rows.length,
+      densityPlantsPerHa,
+      minNeighborDistM: globalMinDist,
+      warningPairCount,
+      dangerPairCount,
+      hasOverlapAlert: overlaps.length > 0,
+    },
+  };
+}

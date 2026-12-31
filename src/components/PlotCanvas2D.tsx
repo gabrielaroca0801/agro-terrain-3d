@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minus, Plus } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import {
   formatCardinalFromAzimuth,
   getTrueNorthVector,
@@ -8,6 +8,7 @@ import {
   type Point2D,
   type PolygonMetrics,
 } from '../geo';
+import type { PlantNode, PlantingLayoutResult } from '../layout';
 import type { SnapStepM } from './HeaderBar';
 
 interface PlotCanvas2DProps {
@@ -19,9 +20,19 @@ interface PlotCanvas2DProps {
   selectedVertexIndex: number | null;
   onSelectVertex: (idx: number | null) => void;
   onDragVertex: (idx: number, nextPos: Point2D) => void;
+  // Capa de siembra (Paso 2)
+  plantingLayout: PlantingLayoutResult;
+  selectedPlantKey: string | null;
+  onSelectPlant: (slotKey: string | null) => void;
+  onTogglePlantActive: (slotKey: string) => void;
+  onMovePlantTo: (slotKey: string, nextPos: Point2D) => void;
+  onResetPlantOverride: (slotKey: string) => void;
+  // Capas y opciones
   showGrid: boolean;
   showDiagonals: boolean;
   showGpsReference: boolean;
+  showPlants: boolean;
+  showCanopies: boolean;
   snapStepM: SnapStepM;
 }
 
@@ -31,7 +42,7 @@ interface Camera {
   pxPerMeter: number;
 }
 
-function snapValue(v: number, step: SnapStepM): number {
+function snapValue(v: number, step: number): number {
   if (step <= 0) return v;
   return Math.round(v / step) * step;
 }
@@ -61,9 +72,17 @@ export function PlotCanvas2D({
   selectedVertexIndex,
   onSelectVertex,
   onDragVertex,
+  plantingLayout,
+  selectedPlantKey,
+  onSelectPlant,
+  onTogglePlantActive,
+  onMovePlantTo,
+  onResetPlantOverride,
   showGrid,
   showDiagonals,
   showGpsReference,
+  showPlants,
+  showCanopies,
   snapStepM,
 }: PlotCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -78,6 +97,9 @@ export function PlotCanvas2D({
   const hasAutoFittedRef = useRef(false);
 
   const [draggingVertexIdx, setDraggingVertexIdx] = useState<number | null>(null);
+  const [draggingPlantKey, setDraggingPlantKey] = useState<string | null>(null);
+  const plantDragOriginRef = useRef<{ sx: number; sy: number; moved: boolean } | null>(null);
+
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef<{ sx: number; sy: number; cx: number; cy: number } | null>(null);
   const [hoverWorld, setHoverWorld] = useState<Point2D | null>(null);
@@ -101,7 +123,6 @@ export function PlotCanvas2D({
     [metrics, size.height, size.width],
   );
 
-  // Medir contenedor de forma responsiva
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -142,7 +163,6 @@ export function PlotCanvas2D({
     return { x: clientX - rect.left, y: clientY - rect.top };
   }, []);
 
-  // Zoom con rueda del mouse centrado en el cursor
   const handleWheel = useCallback(
     (e: React.WheelEvent<SVGSVGElement>) => {
       e.preventDefault();
@@ -190,6 +210,21 @@ export function PlotCanvas2D({
       return;
     }
 
+    if (draggingPlantKey !== null) {
+      const origin = plantDragOriginRef.current;
+      // Umbral pequeño de 4px para distinguir clic de arrastre manual en centímetros
+      if (origin && !origin.moved && Math.hypot(ptr.x - origin.sx, ptr.y - origin.sy) < 4) {
+        return;
+      }
+      if (origin) origin.moved = true;
+      // Ajuste fino de plantas a 5 cm (0.05 m) para esquivar piedras o troncos con precisión
+      onMovePlantTo(draggingPlantKey, {
+        x: snapValue(w.x, 0.05),
+        y: snapValue(w.y, 0.05),
+      });
+      return;
+    }
+
     if (isPanning && panStartRef.current) {
       const dx = (ptr.x - panStartRef.current.sx) / camera.pxPerMeter;
       const dy = (ptr.y - panStartRef.current.sy) / camera.pxPerMeter;
@@ -205,6 +240,10 @@ export function PlotCanvas2D({
     if (draggingVertexIdx !== null) {
       setDraggingVertexIdx(null);
     }
+    if (draggingPlantKey !== null) {
+      setDraggingPlantKey(null);
+      plantDragOriginRef.current = null;
+    }
     if (isPanning) {
       setIsPanning(false);
       panStartRef.current = null;
@@ -217,11 +256,21 @@ export function PlotCanvas2D({
   const handleVertexPointerDown = (idx: number, e: React.PointerEvent<SVGGElement>) => {
     e.stopPropagation();
     onSelectVertex(idx);
+    onSelectPlant(null);
     setDraggingVertexIdx(idx);
     svgRef.current?.setPointerCapture(e.pointerId);
   };
 
-  // Líneas de cuadrícula de 1 metro y 5 metros
+  const handlePlantPointerDown = (plant: PlantNode, e: React.PointerEvent<SVGGElement>) => {
+    e.stopPropagation();
+    const ptr = getLocalPointer(e.clientX, e.clientY);
+    onSelectPlant(plant.slotKey);
+    onSelectVertex(null);
+    setDraggingPlantKey(plant.slotKey);
+    plantDragOriginRef.current = { sx: ptr.x, sy: ptr.y, moved: false };
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
   const gridLines = useMemo(() => {
     const topLeft = screenToWorld(0, 0);
     const bottomRight = screenToWorld(size.width, size.height);
@@ -245,24 +294,30 @@ export function PlotCanvas2D({
     () => rawGpsLocalPoints.map((p) => worldToScreen(p)),
     [rawGpsLocalPoints, worldToScreen],
   );
+  const insetScreenPoints = useMemo(
+    () => plantingLayout.insetPolygon.map((p) => worldToScreen(p)),
+    [plantingLayout.insetPolygon, worldToScreen],
+  );
 
-  const polygonPointsAttr = screenPoints.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
+  const polygonPointsAttr = screenPoints
+    .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
+    .join(' ');
   const rawPolygonPointsAttr = rawGpsScreenPoints
+    .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
+    .join(' ');
+  const insetPolygonPointsAttr = insetScreenPoints
     .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
     .join(' ');
 
   const originScreen = worldToScreen({ x: 0, y: 0 });
   const centroidScreen = worldToScreen(metrics.centroid);
 
-  // Flecha de Norte real en el plano rotado
   const trueNorth = useMemo(() => getTrueNorthVector(frame), [frame]);
   const northRotationDeg = (Math.atan2(trueNorth.y, trueNorth.x) * 180) / Math.PI + 90;
 
-  // Barra de escala gráfica
   const scaleBarMeters = chooseScaleBarMeters(camera.pxPerMeter);
   const scaleBarPx = scaleBarMeters * camera.pxPerMeter;
 
-  // Desplazamiento real de P4 respecto a su GPS original
   const p4DeltaFromRaw = useMemo(() => {
     const curr = vertices[3]?.pos;
     const raw = rawGpsLocalPoints[3];
@@ -270,7 +325,13 @@ export function PlotCanvas2D({
     return Math.hypot(curr.x - raw.x, curr.y - raw.y);
   }, [rawGpsLocalPoints, vertices]);
 
+  const selectedPlant = useMemo(
+    () => plantingLayout.plants.find((p) => p.slotKey === selectedPlantKey) ?? null,
+    [plantingLayout.plants, selectedPlantKey],
+  );
+
   const isClockwise = metrics.signedArea >= 0;
+  const canopyRadiusPx = plantingLayout.config.canopyRadiusM * camera.pxPerMeter;
 
   return (
     <div
@@ -287,7 +348,7 @@ export function PlotCanvas2D({
         onPointerUp={handleCanvasPointerUp}
         onPointerLeave={() => setHoverWorld(null)}
         className={`block h-full w-full touch-none ${
-          draggingVertexIdx !== null
+          draggingVertexIdx !== null || draggingPlantKey !== null
             ? 'cursor-grabbing'
             : isPanning
               ? 'cursor-grabbing'
@@ -308,7 +369,7 @@ export function PlotCanvas2D({
               x2="0"
               y2="12"
               stroke={metrics.isSelfIntersecting ? '#ef4444' : '#059669'}
-              strokeOpacity="0.09"
+              strokeOpacity="0.06"
               strokeWidth="1.5"
             />
           </pattern>
@@ -387,7 +448,6 @@ export function PlotCanvas2D({
               );
             })}
 
-            {/* Reglas numéricas en metros (cada 5 m) */}
             {gridLines.xs
               .filter((x) => x % 5 === 0)
               .map((x) => {
@@ -462,7 +522,7 @@ export function PlotCanvas2D({
           </text>
         </g>
 
-        {/* Contorno de referencia GPS original (bajo el polígono principal) */}
+        {/* Contorno de referencia GPS original */}
         {showGpsReference && (
           <g className="pointer-events-none">
             <polygon
@@ -478,12 +538,29 @@ export function PlotCanvas2D({
         {/* Polígono principal del lote */}
         <polygon
           points={polygonPointsAttr}
-          fill={metrics.isSelfIntersecting ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.13)'}
+          fill={metrics.isSelfIntersecting ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.08)'}
           stroke={metrics.isSelfIntersecting ? '#dc2626' : '#047857'}
           strokeWidth={2.5}
           strokeLinejoin="round"
         />
-        <polygon points={polygonPointsAttr} fill="url(#plot-hatch)" className="pointer-events-none" />
+        <polygon
+          points={polygonPointsAttr}
+          fill="url(#plot-hatch)"
+          className="pointer-events-none"
+        />
+
+        {/* Polígono interior de retiro perimetral (zona efectiva de siembra) */}
+        {showPlants && insetScreenPoints.length >= 3 && (
+          <polygon
+            points={insetPolygonPointsAttr}
+            fill="rgba(16, 185, 129, 0.04)"
+            stroke="#0d9488"
+            strokeOpacity={0.55}
+            strokeWidth={1.25}
+            strokeDasharray="4 4"
+            className="pointer-events-none"
+          />
+        )}
 
         {/* Diagonales de triangulación (P1-P3 y P2-P4) */}
         {showDiagonals &&
@@ -491,8 +568,8 @@ export function PlotCanvas2D({
             const pFrom = screenPoints[diag.fromIndex];
             const pTo = screenPoints[diag.toIndex];
             if (!pFrom || !pTo) return null;
-            const labelX = pFrom.x + (pTo.x - pFrom.x) * (idx === 0 ? 0.34 : 0.66);
-            const labelY = pFrom.y + (pTo.y - pFrom.y) * (idx === 0 ? 0.34 : 0.66);
+            const labelX = pFrom.x + (pTo.x - pFrom.x) * (idx === 0 ? 0.24 : 0.76);
+            const labelY = pFrom.y + (pTo.y - pFrom.y) * (idx === 0 ? 0.24 : 0.76);
             return (
               <g key={diag.id} className="pointer-events-none">
                 <line
@@ -501,33 +578,286 @@ export function PlotCanvas2D({
                   x2={pTo.x}
                   y2={pTo.y}
                   stroke="#64748b"
-                  strokeWidth={1.15}
+                  strokeWidth={1.1}
                   strokeDasharray="5 5"
-                  opacity={0.7}
+                  opacity={showPlants ? 0.4 : 0.7}
                 />
-                <g transform={`translate(${labelX}, ${labelY})`}>
-                  <rect
-                    x={-36}
-                    y={-9}
-                    width={72}
-                    height={18}
-                    rx={4}
-                    fill="rgba(255,255,255,0.88)"
-                    stroke="#cbd5e1"
-                    strokeWidth={0.9}
-                  />
-                  <text
-                    x={0}
-                    y={3.5}
-                    textAnchor="middle"
-                    className="font-mono-tabular fill-slate-600 text-[10px] font-medium"
-                  >
-                    D: {diag.length.toFixed(2)}m
-                  </text>
-                </g>
+                {!showPlants && (
+                  <g transform={`translate(${labelX}, ${labelY})`}>
+                    <rect
+                      x={-36}
+                      y={-9}
+                      width={72}
+                      height={18}
+                      rx={4}
+                      fill="rgba(255,255,255,0.88)"
+                      stroke="#cbd5e1"
+                      strokeWidth={0.9}
+                    />
+                    <text
+                      x={0}
+                      y={3.5}
+                      textAnchor="middle"
+                      className="font-mono-tabular fill-slate-600 text-[10px] font-medium"
+                    >
+                      D: {diag.length.toFixed(2)}m
+                    </text>
+                  </g>
+                )}
               </g>
             );
           })}
+
+        {/* CAPA DE SIEMBRA (Paso 2): Líneas de surcos, copas adultas, alertas y plantas numeradas */}
+        {showPlants && !metrics.isSelfIntersecting && (
+          <g>
+            {/* Guías sutiles de surcos por cultivo */}
+            <g className="pointer-events-none">
+              {plantingLayout.rows.map((row) => {
+                if (row.points.length < 2) return null;
+                const first = worldToScreen(row.points[0]);
+                const last = worldToScreen(row.points[row.points.length - 1]);
+                const strokeColor = row.species === 'maracuya' ? '#16a34a' : '#9333ea';
+                return (
+                  <line
+                    key={`row-line-${row.rowIndex}`}
+                    x1={first.x}
+                    y1={first.y}
+                    x2={last.x}
+                    y2={last.y}
+                    stroke={strokeColor}
+                    strokeOpacity={0.28}
+                    strokeWidth={1.3}
+                    strokeDasharray="3 4"
+                  />
+                );
+              })}
+            </g>
+
+            {/* Círculos semitransparentes de copa adulta */}
+            {showCanopies && (
+              <g className="pointer-events-none">
+                {plantingLayout.plants.map((plant) => {
+                  if (!plant.active) return null;
+                  const sp = worldToScreen(plant.pos);
+                  const isDanger = plant.overlapSeverity === 'danger';
+                  const isWarn = plant.overlapSeverity === 'warning';
+                  const isMaracuya = plant.species === 'maracuya';
+
+                  const fill = isDanger
+                    ? 'rgba(239, 68, 68, 0.22)'
+                    : isWarn
+                      ? 'rgba(245, 158, 11, 0.20)'
+                      : isMaracuya
+                        ? 'rgba(34, 197, 94, 0.14)'
+                        : 'rgba(168, 85, 247, 0.14)';
+
+                  const stroke = isDanger
+                    ? '#dc2626'
+                    : isWarn
+                      ? '#d97706'
+                      : isMaracuya
+                        ? '#16a34a'
+                        : '#9333ea';
+
+                  return (
+                    <circle
+                      key={`canopy-${plant.slotKey}`}
+                      cx={sp.x}
+                      cy={sp.y}
+                      r={canopyRadiusPx}
+                      fill={fill}
+                      stroke={stroke}
+                      strokeOpacity={isDanger || isWarn ? 0.85 : 0.42}
+                      strokeWidth={isDanger ? 1.8 : isWarn ? 1.5 : 1}
+                      strokeDasharray={isDanger || isWarn ? '4 3' : undefined}
+                    />
+                  );
+                })}
+              </g>
+            )}
+
+            {/* Conectores visuales de alerta entre pares con distancia < 2.3 m */}
+            <g className="pointer-events-none">
+              {plantingLayout.overlaps.map((ov) => {
+                const pA = worldToScreen(ov.posA);
+                const pB = worldToScreen(ov.posB);
+                const mx = (pA.x + pB.x) * 0.5;
+                const my = (pA.y + pB.y) * 0.5;
+                const isDanger = ov.severity === 'danger';
+                return (
+                  <g key={`ov-${ov.plantAKey}-${ov.plantBKey}`}>
+                    <line
+                      x1={pA.x}
+                      y1={pA.y}
+                      x2={pB.x}
+                      y2={pB.y}
+                      stroke={isDanger ? '#dc2626' : '#d97706'}
+                      strokeWidth={isDanger ? 2.1 : 1.7}
+                      strokeDasharray="3 2"
+                    />
+                    {camera.pxPerMeter >= 18 && (
+                      <g transform={`translate(${mx}, ${my})`}>
+                        <rect
+                          x={-19}
+                          y={-7.5}
+                          width={38}
+                          height={15}
+                          rx={4}
+                          fill={isDanger ? '#fef2f2' : '#fffbeb'}
+                          stroke={isDanger ? '#dc2626' : '#d97706'}
+                          strokeWidth={0.9}
+                        />
+                        <text
+                          x={0}
+                          y={3}
+                          textAnchor="middle"
+                          className={`font-mono-tabular text-[8.5px] font-bold ${
+                            isDanger ? 'fill-red-700' : 'fill-amber-800'
+                          }`}
+                        >
+                          {ov.distanceM.toFixed(2)}m
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+
+            {/* Nodos interactivos de cada planta (M-01, M-02... / G-01...) */}
+            {plantingLayout.plants.map((plant) => {
+              const sp = worldToScreen(plant.pos);
+              const baseSp = worldToScreen(plant.basePos);
+              const isSelected = selectedPlantKey === plant.slotKey;
+              const isMaracuya = plant.species === 'maracuya';
+              const isDanger = plant.active && plant.overlapSeverity === 'danger';
+              const isWarn = plant.active && plant.overlapSeverity === 'warning';
+
+              const stemColor = !plant.active
+                ? '#94a3b8'
+                : isDanger
+                  ? '#dc2626'
+                  : isWarn
+                    ? '#d97706'
+                    : isMaracuya
+                      ? '#15803d'
+                      : '#7e22ce';
+
+              return (
+                <g
+                  key={`plant-${plant.slotKey}`}
+                  onPointerDown={(e) => handlePlantPointerDown(plant, e)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePlantActive(plant.slotKey);
+                  }}
+                  className="cursor-pointer"
+                >
+                  {/* Guía de desplazamiento manual si fue movida */}
+                  {plant.isMoved && (
+                    <g className="pointer-events-none">
+                      <line
+                        x1={baseSp.x}
+                        y1={baseSp.y}
+                        x2={sp.x}
+                        y2={sp.y}
+                        stroke="#475569"
+                        strokeWidth={1.1}
+                        strokeDasharray="2 2"
+                      />
+                      <circle cx={baseSp.x} cy={baseSp.y} r={2.2} fill="#64748b" />
+                    </g>
+                  )}
+
+                  {/* Anillo de selección */}
+                  {isSelected && (
+                    <circle
+                      cx={sp.x}
+                      cy={sp.y}
+                      r={13}
+                      fill={stemColor}
+                      fillOpacity={0.18}
+                      stroke={stemColor}
+                      strokeWidth={1.6}
+                    />
+                  )}
+
+                  {/* Tronco / punto exacto de siembra */}
+                  {plant.active ? (
+                    <>
+                      <circle
+                        cx={sp.x}
+                        cy={sp.y}
+                        r={isSelected ? 6.5 : 5.2}
+                        fill={stemColor}
+                        stroke="#ffffff"
+                        strokeWidth={1.8}
+                      />
+                      <circle cx={sp.x} cy={sp.y} r={1.6} fill="#ffffff" />
+                    </>
+                  ) : (
+                    <g>
+                      <circle
+                        cx={sp.x}
+                        cy={sp.y}
+                        r={6}
+                        fill="#f8fafc"
+                        stroke="#94a3b8"
+                        strokeWidth={1.4}
+                        strokeDasharray="2 2"
+                      />
+                      <line
+                        x1={sp.x - 3}
+                        y1={sp.y - 3}
+                        x2={sp.x + 3}
+                        y2={sp.y + 3}
+                        stroke="#94a3b8"
+                        strokeWidth={1.4}
+                      />
+                      <line
+                        x1={sp.x + 3}
+                        y1={sp.y - 3}
+                        x2={sp.x - 3}
+                        y2={sp.y + 3}
+                        stroke="#94a3b8"
+                        strokeWidth={1.4}
+                      />
+                    </g>
+                  )}
+
+                  {/* Código numerado (M-01, M-02... / G-01...) */}
+                  {camera.pxPerMeter >= 14 && (
+                    <g
+                      transform={`translate(${sp.x}, ${sp.y + 13})`}
+                      className="pointer-events-none"
+                    >
+                      <rect
+                        x={-16}
+                        y={-6.5}
+                        width={32}
+                        height={13}
+                        rx={3.5}
+                        fill={plant.active ? 'rgba(255,255,255,0.9)' : 'rgba(241,245,249,0.82)'}
+                        stroke={isSelected ? stemColor : '#cbd5e1'}
+                        strokeWidth={isSelected ? 1.1 : 0.7}
+                      />
+                      <text
+                        x={0}
+                        y={3}
+                        textAnchor="middle"
+                        className="font-mono-tabular text-[8.5px] font-bold"
+                        fill={plant.active ? stemColor : '#94a3b8'}
+                      >
+                        {plant.code}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        )}
 
         {/* Arcos y etiquetas de ángulos internos */}
         {!metrics.isSelfIntersecting &&
@@ -541,8 +871,8 @@ export function PlotCanvas2D({
               Math.hypot(prevScreen.x - vScreen.x, prevScreen.y - vScreen.y),
               Math.hypot(nextScreen.x - vScreen.x, nextScreen.y - vScreen.y),
             );
-            const arcR = Math.max(12, Math.min(26, minAdjPx * 0.32));
-            const labelR = arcR + 18;
+            const arcR = Math.max(12, Math.min(24, minAdjPx * 0.28));
+            const labelR = arcR + 17;
 
             const x1 = vScreen.x + Math.cos(ang.startAngleRad) * arcR;
             const y1 = vScreen.y + Math.sin(ang.startAngleRad) * arcR;
@@ -559,21 +889,21 @@ export function PlotCanvas2D({
 
             return (
               <g key={`ang-${ang.vertexId}`} className="pointer-events-none">
-                <path d={sectorPath} fill="rgba(4, 120, 87, 0.12)" />
-                <path d={arcPath} fill="none" stroke="#059669" strokeWidth={1.3} />
+                <path d={sectorPath} fill="rgba(4, 120, 87, 0.1)" />
+                <path d={arcPath} fill="none" stroke="#059669" strokeWidth={1.25} />
                 <rect
-                  x={lx - 21}
-                  y={ly - 8.5}
-                  width={42}
-                  height={17}
+                  x={lx - 20}
+                  y={ly - 8}
+                  width={40}
+                  height={16}
                   rx={4}
-                  fill="rgba(255, 255, 255, 0.85)"
+                  fill="rgba(255, 255, 255, 0.86)"
                 />
                 <text
                   x={lx}
                   y={ly + 3.5}
                   textAnchor="middle"
-                  className="font-mono-tabular fill-emerald-900 text-[10.5px] font-semibold"
+                  className="font-mono-tabular fill-emerald-900 text-[10px] font-semibold"
                 >
                   {ang.angleDeg.toFixed(1)}°
                 </text>
@@ -590,7 +920,6 @@ export function PlotCanvas2D({
           const dx = pB.x - pA.x;
           const dy = pB.y - pA.y;
           const lenPx = Math.hypot(dx, dy) || 1;
-          // Normal hacia afuera del polígono
           const nx = isClockwise ? dy / lenPx : -dy / lenPx;
           const ny = isClockwise ? -dx / lenPx : dx / lenPx;
 
@@ -624,40 +953,42 @@ export function PlotCanvas2D({
           );
         })}
 
-        {/* Área total en el centroide */}
-        <g
-          transform={`translate(${centroidScreen.x}, ${centroidScreen.y})`}
-          className="pointer-events-none"
-        >
-          <rect
-            x={-62}
-            y={-22}
-            width={124}
-            height={44}
-            rx={10}
-            fill="rgba(255, 255, 255, 0.92)"
-            stroke={metrics.isSelfIntersecting ? '#ef4444' : '#059669'}
-            strokeWidth={1.2}
-          />
-          <text
-            x={0}
-            y={-4}
-            textAnchor="middle"
-            className="fill-slate-500 text-[9.5px] font-semibold tracking-wider uppercase"
+        {/* Etiqueta de área en el centroide solo cuando la capa de plantas está oculta */}
+        {!showPlants && (
+          <g
+            transform={`translate(${centroidScreen.x}, ${centroidScreen.y})`}
+            className="pointer-events-none"
           >
-            {metrics.isSelfIntersecting ? 'Polígono cruzado' : 'Área Total'}
-          </text>
-          <text
-            x={0}
-            y={14}
-            textAnchor="middle"
-            className={`font-mono-tabular text-[15px] font-bold ${
-              metrics.isSelfIntersecting ? 'fill-red-600' : 'fill-emerald-900'
-            }`}
-          >
-            {metrics.areaM2.toFixed(1)} m²
-          </text>
-        </g>
+            <rect
+              x={-62}
+              y={-22}
+              width={124}
+              height={44}
+              rx={10}
+              fill="rgba(255, 255, 255, 0.92)"
+              stroke={metrics.isSelfIntersecting ? '#ef4444' : '#059669'}
+              strokeWidth={1.2}
+            />
+            <text
+              x={0}
+              y={-4}
+              textAnchor="middle"
+              className="fill-slate-500 text-[9.5px] font-semibold tracking-wider uppercase"
+            >
+              {metrics.isSelfIntersecting ? 'Polígono cruzado' : 'Área Total'}
+            </text>
+            <text
+              x={0}
+              y={14}
+              textAnchor="middle"
+              className={`font-mono-tabular text-[15px] font-bold ${
+                metrics.isSelfIntersecting ? 'fill-red-600' : 'fill-emerald-900'
+              }`}
+            >
+              {metrics.areaM2.toFixed(1)} m²
+            </text>
+          </g>
+        )}
 
         {/* Marcador y cota del desplazamiento de P4 sobre el polígono */}
         {showGpsReference && p4DeltaFromRaw > 0.04 && rawGpsScreenPoints[3] && screenPoints[3] && (
@@ -680,14 +1011,14 @@ export function PlotCanvas2D({
               stroke="#64748b"
               strokeWidth={1.8}
             />
-            <g transform={`translate(${rawGpsScreenPoints[3].x}, ${rawGpsScreenPoints[3].y - 16})`}>
+            <g transform={`translate(${rawGpsScreenPoints[3].x - 36}, ${rawGpsScreenPoints[3].y - 10})`}>
               <rect
                 x={-24}
                 y={-8}
                 width={48}
                 height={15}
                 rx={4}
-                fill="rgba(255,255,255,0.9)"
+                fill="rgba(255,255,255,0.92)"
                 stroke="#cbd5e1"
                 strokeWidth={0.8}
               />
@@ -719,7 +1050,10 @@ export function PlotCanvas2D({
                 textAnchor="middle"
                 className="font-mono-tabular fill-amber-800 text-[10px] font-bold"
               >
-                {p4SouthOffsetM >= 0 ? `+${p4SouthOffsetM.toFixed(2)}` : p4SouthOffsetM.toFixed(2)}m
+                {p4SouthOffsetM >= 0
+                  ? `+${p4SouthOffsetM.toFixed(2)}`
+                  : p4SouthOffsetM.toFixed(2)}
+                m
               </text>
             </g>
           </g>
@@ -733,7 +1067,6 @@ export function PlotCanvas2D({
           const isP1 = v.id === 'P1';
           const isSelected = selectedVertexIndex === i || draggingVertexIdx === i;
 
-          // Posicionar tarjeta del vértice hacia afuera usando -bisectorUnit
           const outX = ang ? -ang.bisectorUnit.x : 0;
           const outY = ang ? -ang.bisectorUnit.y : -1;
           const labelX = sp.x + outX * 44;
@@ -748,7 +1081,6 @@ export function PlotCanvas2D({
               onPointerDown={(e) => handleVertexPointerDown(i, e)}
               className="cursor-grab active:cursor-grabbing"
             >
-              {/* Halo táctil / selección */}
               <circle
                 cx={sp.x}
                 cy={sp.y}
@@ -756,7 +1088,6 @@ export function PlotCanvas2D({
                 fill={accentFill}
                 fillOpacity={isSelected ? 0.22 : 0.1}
               />
-              {/* Nodo principal */}
               <circle
                 cx={sp.x}
                 cy={sp.y}
@@ -767,7 +1098,6 @@ export function PlotCanvas2D({
               />
               <circle cx={sp.x} cy={sp.y} r={2.4} fill="#ffffff" />
 
-              {/* Etiqueta de vértice y coordenadas */}
               <g transform={`translate(${labelX}, ${labelY})`} className="pointer-events-none">
                 <rect
                   x={-54}
@@ -802,16 +1132,78 @@ export function PlotCanvas2D({
         })}
       </svg>
 
+      {/* HUD superior izquierdo: Resumen en vivo + Alerta de solapamiento de copas */}
+      <div className="pointer-events-none absolute top-3 left-3 flex flex-col items-start gap-2">
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/90 bg-white/94 px-3 py-2 shadow-xs backdrop-blur-xs">
+          <div>
+            <p className="text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+              Área Lote
+            </p>
+            <p className="font-mono-tabular text-sm font-bold text-emerald-900">
+              {metrics.areaM2.toFixed(1)} m²
+            </p>
+          </div>
+          <div className="h-6 w-px bg-slate-200" />
+          <div>
+            <p className="text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+              Plantas Activas
+            </p>
+            <p className="font-mono-tabular text-sm font-bold text-slate-900">
+              {plantingLayout.stats.activeCount}{' '}
+              <span className="text-[10.5px] font-medium text-slate-500">
+                ({plantingLayout.stats.totalRows} surcos)
+              </span>
+            </p>
+          </div>
+          <div className="h-6 w-px bg-slate-200" />
+          <div>
+            <p className="text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+              Retiro Borde
+            </p>
+            <p className="font-mono-tabular text-sm font-bold text-teal-800">
+              {plantingLayout.resolved.borderMarginM.toFixed(1)} m
+            </p>
+          </div>
+        </div>
+
+        {showPlants && plantingLayout.stats.hasOverlapAlert && (
+          <div
+            className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-xs backdrop-blur-xs ${
+              plantingLayout.stats.dangerPairCount > 0
+                ? 'border-red-300 bg-red-50/95 text-red-900'
+                : 'border-amber-300 bg-amber-50/95 text-amber-950'
+            }`}
+          >
+            <AlertTriangle
+              className={`h-4 w-4 shrink-0 ${
+                plantingLayout.stats.dangerPairCount > 0 ? 'text-red-600' : 'text-amber-600'
+              }`}
+            />
+            <span>
+              Riesgo sombra/hongos: {plantingLayout.overlaps.length}{' '}
+              {plantingLayout.overlaps.length === 1 ? 'par' : 'pares'} &lt; 2.3 m (requiere poda
+              estricta)
+            </span>
+          </div>
+        )}
+      </div>
+
       {/* Brújula de Norte Real (esquina superior derecha) */}
       <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-center rounded-xl border border-slate-200/90 bg-white/92 px-3 py-2.5 shadow-sm backdrop-blur-xs">
         <div className="relative flex h-16 w-16 items-center justify-center">
           <svg viewBox="-40 -40 80 80" className="h-16 w-16">
             <circle cx="0" cy="0" r="34" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.2" />
-            <circle cx="0" cy="0" r="28" fill="none" stroke="#e2e8f0" strokeWidth="0.8" strokeDasharray="2 3" />
+            <circle
+              cx="0"
+              cy="0"
+              r="28"
+              fill="none"
+              stroke="#e2e8f0"
+              strokeWidth="0.8"
+              strokeDasharray="2 3"
+            />
             <g transform={`rotate(${northRotationDeg.toFixed(2)})`}>
-              {/* Punta Norte (rojo) */}
               <polygon points="0,-27 5.5,-2 -5.5,-2" fill="#dc2626" />
-              {/* Punta Sur (pizarra) */}
               <polygon points="0,25 5.5,2 -5.5,2" fill="#94a3b8" />
               <circle cx="0" cy="0" r="3" fill="#ffffff" stroke="#334155" strokeWidth="1.5" />
               <text
@@ -837,9 +1229,71 @@ export function PlotCanvas2D({
           Norte Real
         </span>
         <span className="font-mono-tabular text-[10px] text-slate-500">
-          Eje X: {frame.baselineAzimuthDeg.toFixed(1)}° {formatCardinalFromAzimuth(frame.baselineAzimuthDeg)}
+          Eje X: {frame.baselineAzimuthDeg.toFixed(1)}°{' '}
+          {formatCardinalFromAzimuth(frame.baselineAzimuthDeg)}
         </span>
       </div>
+
+      {/* Barra flotante de acción rápida para planta seleccionada */}
+      {showPlants && selectedPlant && (
+        <div className="absolute bottom-14 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-200 bg-white/96 px-3 py-2 text-xs shadow-md backdrop-blur-xs">
+          <span
+            className={`rounded-md px-2 py-0.5 font-mono-tabular text-xs font-bold text-white ${
+              !selectedPlant.active
+                ? 'bg-slate-400'
+                : selectedPlant.species === 'maracuya'
+                  ? 'bg-green-600'
+                  : 'bg-purple-600'
+            }`}
+          >
+            {selectedPlant.code}
+          </span>
+          <span className="font-mono-tabular text-[11px] text-slate-600">
+            ({selectedPlant.pos.x.toFixed(2)}, {selectedPlant.pos.y.toFixed(2)}) m
+          </span>
+          <div className="h-4 w-px bg-slate-200" />
+          <button
+            type="button"
+            onClick={() => onTogglePlantActive(selectedPlant.slotKey)}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+              selectedPlant.active
+                ? 'bg-slate-100 text-slate-700 hover:bg-red-50 hover:text-red-700'
+                : 'bg-emerald-600 text-white hover:bg-emerald-700'
+            }`}
+          >
+            {selectedPlant.active ? (
+              <>
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>Desactivar</span>
+              </>
+            ) : (
+              <>
+                <Eye className="h-3.5 w-3.5" />
+                <span>Activar</span>
+              </>
+            )}
+          </button>
+          {(selectedPlant.isMoved || !selectedPlant.active) && (
+            <button
+              type="button"
+              onClick={() => onResetPlantOverride(selectedPlant.slotKey)}
+              title="Restaurar posición original"
+              className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-200"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Restaurar</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onSelectPlant(null)}
+            title="Cerrar selección"
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* HUD inferior izquierdo: Escala gráfica + Coordenadas del cursor */}
       <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200/90 bg-white/92 px-3 py-2 shadow-xs backdrop-blur-xs">
@@ -868,12 +1322,14 @@ export function PlotCanvas2D({
               {hoverWorld.y.toFixed(2)} m
             </>
           ) : (
-            <span className="text-slate-400">Arrastra vértices o usa rueda para zoom</span>
+            <span className="text-slate-400">
+              Clic/arrastra plantas (cm) o vértices · Doble clic desactiva planta
+            </span>
           )}
         </div>
       </div>
 
-      {/* Controles de Zoom y Ajuste de vista (esquina inferior derecha) */}
+      {/* Controles de Zoom y Ajuste de vista */}
       <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur-xs">
         <button
           type="button"
