@@ -46,7 +46,7 @@ export default defineConfig({
         runtimeCaching: [
           {
             urlPattern:
-              /^https:\/\/(server\.arcgisonline\.com|[a-c]\.tile\.openstreetmap\.org|[a-c]\.tile\.opentopomap\.org)\/.*/i,
+              /^https:\/\/(server\.arcgisonline\.com|[a-c]\.tile\.openstreetmap\.org|[a-c]\.tile\.opentopomap\.org|tiles\.maps\.eox\.at|api\.maptiler\.com\/tiles\/satellite-v2)\/.*/i,
             handler: 'CacheFirst',
             options: {
               cacheName: 'agro-satellite-tiles-v1',

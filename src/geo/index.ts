@@ -5,6 +5,8 @@ export * from './presets';
 export * from './terrain';
 export * from './elevationDem';
 export * from './elevation';
+export * from './imagery/layers';
+export * from './radar/backgroundRadar';
 export * from './satelliteTiles';
 export * from './turfEngine';
 export * from './parsers';

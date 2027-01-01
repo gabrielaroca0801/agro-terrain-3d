@@ -11,3 +11,4 @@ export { StakingAndBomView } from './StakingAndBomView';
 export { DefineTerrainModal } from './DefineTerrainModal';
 export { PlotManagerModal } from './PlotManagerModal';
 export { ApiKeysModal } from './ApiKeysModal';
+export { CoverageRadarWidget } from './CoverageRadarWidget';

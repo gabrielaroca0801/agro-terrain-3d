@@ -21,9 +21,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  IMAGERY_LAYERS,
+  SATELLITE_IMAGERY_IDS,
   SMALL_PLOT_DEM_WARNING,
   computeVertexUvOnTileGrid,
-  fetchEsriSatelliteCanvas,
+  fetchSatelliteTextureCanvas,
   formatCardinalFromAzimuth,
   formatSolarHour,
   getApiKeyStatus,
@@ -31,6 +33,7 @@ import {
   getMaxTerrainElevation,
   getRoofElevation,
   getTerrainElevation,
+  isImageryLayerAvailable,
   isSatelliteElevationSource,
   isSmallPlotForDem,
   localToGps,
@@ -42,6 +45,7 @@ import {
   type Point2D,
   type PolygonMetrics,
   type SatelliteAlignmentOffset,
+  type SatelliteImageryId,
   type SolarConfig,
   type SolarPositionResult,
   type StitchedSatelliteTexture,
@@ -87,6 +91,8 @@ interface TrellisScene3DProps {
   solarConfig: SolarConfig;
   solarPos: SolarPositionResult;
   satAlignment: SatelliteAlignmentOffset;
+  activeSatelliteId: SatelliteImageryId;
+  onChangeSatelliteId: (id: SatelliteImageryId) => void;
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
   isComputingWorker?: boolean;
@@ -1101,6 +1107,8 @@ export function TrellisScene3D({
   solarConfig,
   solarPos,
   satAlignment,
+  activeSatelliteId,
+  onChangeSatelliteId,
   selectedPostId,
   onSelectPost,
   isComputingWorker = false,
@@ -1183,7 +1191,7 @@ export function TrellisScene3D({
       shiftGpsByMeters(localToGps(pt, frame), satAlignment, frame),
     );
 
-    fetchEsriSatelliteCanvas(patchGpsCorners, 18)
+    fetchSatelliteTextureCanvas(activeSatelliteId, patchGpsCorners)
       .then((res) => {
         if (cancelled) return;
         if (!res) {
@@ -1216,7 +1224,15 @@ export function TrellisScene3D({
     return () => {
       cancelled = true;
     };
-  }, [frame, metrics.centroid.x, metrics.centroid.y, satAlignment, useSatelliteTexture]);
+  }, [
+    activeSatelliteId,
+    apiKeyVersion,
+    frame,
+    metrics.centroid.x,
+    metrics.centroid.y,
+    satAlignment,
+    useSatelliteTexture,
+  ]);
 
   useEffect(() => () => satTexture?.dispose(), [satTexture]);
 
@@ -1522,15 +1538,60 @@ export function TrellisScene3D({
           </div>
         )}
 
-        {satStatus === 'fallback' && useSatelliteTexture && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-1.5 text-[11px] font-semibold text-amber-950 shadow-xs">
-            Sin acceso a tiles satelitales (red/CORS) — usando color tierra de respaldo.
+        {/* Selector de fuente satelital 3D (Esri HD | MapTiler HD | Sentinel-2 2025) */}
+        {useSatelliteTexture && (
+          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-sky-200/90 bg-white/95 p-1 text-[10.5px] font-bold shadow-xs backdrop-blur-xs">
+            <span className="px-1.5 text-[10px] font-semibold text-slate-500">Fuente 3D:</span>
+            {SATELLITE_IMAGERY_IDS.map((id) => {
+              const def = IMAGERY_LAYERS[id];
+              const active = activeSatelliteId === id;
+              const missingKey =
+                id === 'maptiler-sat' &&
+                (() => {
+                  void apiKeyVersion;
+                  return !isImageryLayerAvailable('maptiler-sat');
+                })();
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    if (missingKey) {
+                      onOpenApiKeys();
+                      return;
+                    }
+                    onChangeSatelliteId(id);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 transition ${
+                    active
+                      ? 'bg-sky-700 text-white shadow-2xs'
+                      : missingKey
+                        ? 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+                        : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{def.shortLabel}</span>
+                  {missingKey && (
+                    <span className="rounded bg-amber-200 px-1 text-[8.5px] font-extrabold text-amber-950">
+                      Key $0
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
 
-        {satStatus === 'ready' && useSatelliteTexture && (
-          <div className="pointer-events-none rounded-lg bg-slate-900/75 px-2 py-1 text-[10px] font-medium text-white">
-            Textura 3D: © Esri World Imagery
+        {satStatus === 'fallback' && useSatelliteTexture && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-1.5 text-[11px] font-semibold text-amber-950 shadow-xs">
+            Sin acceso a tiles satelitales (red/CORS o API key) — usando color tierra de respaldo.
+          </div>
+        )}
+
+        {satStatus === 'ready' && useSatelliteTexture && satData && (
+          <div className="pointer-events-none max-w-[90vw] rounded-lg bg-slate-900/80 px-2.5 py-1 text-[10px] font-medium text-white">
+            Textura 3D ({IMAGERY_LAYERS[satData.sourceId].shortLabel}
+            {satData.usedFallbackYear ? ' · 2024' : ''}): {satData.attribution}
           </div>
         )}
 
@@ -1603,7 +1664,7 @@ export function TrellisScene3D({
                   : 'Modelo plano local (0%)';
 
             return (
-              <div className="w-[325px] max-w-[92vw] rounded-2xl border border-slate-200 bg-white/97 p-3.5 text-xs shadow-xl backdrop-blur-sm sm:w-[355px]">
+              <div className="w-[325px] max-w-[92vw] select-none rounded-2xl border border-slate-200 bg-white/97 p-3.5 text-xs shadow-xl backdrop-blur-sm sm:w-[355px]">
                 {/* Encabezado */}
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">

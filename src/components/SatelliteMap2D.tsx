@@ -24,17 +24,20 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
-  SATELLITE_BASE_LAYERS,
+  IMAGERY_LAYERS,
+  MAP_2D_LAYER_IDS,
+  isImageryLayerAvailable,
   localToGps,
   shiftGpsByMeters,
   unshiftGpsByMeters,
   type GpsCoord,
   type LocalFrame,
+  type MapBaseLayerId,
   type PlotVertex,
   type Point2D,
   type PolygonMetrics,
   type SatelliteAlignmentOffset,
-  type SatelliteBaseLayerId,
+  type SatelliteImageryId,
   type TerrainObstacle,
 } from '../geo';
 import type { PlantingLayoutResult } from '../layout';
@@ -49,6 +52,10 @@ interface SatelliteMap2DProps {
   obstacles: TerrainObstacle[];
   satAlignment: SatelliteAlignmentOffset;
   onChangeSatAlignment: (next: SatelliteAlignmentOffset) => void;
+  activeSatelliteId: SatelliteImageryId;
+  onChangeSatelliteId: (id: SatelliteImageryId) => void;
+  onOpenApiKeys: () => void;
+  apiKeyVersion: number;
   onEditVertexGps: (idx: number, nextGps: GpsCoord) => void;
   showPlants: boolean;
   showCanopies: boolean;
@@ -112,17 +119,38 @@ export function SatelliteMap2D({
   obstacles,
   satAlignment,
   onChangeSatAlignment,
+  activeSatelliteId,
+  onChangeSatelliteId,
+  onOpenApiKeys,
+  apiKeyVersion,
   onEditVertexGps,
   showPlants,
   showCanopies,
   showStructure,
 }: SatelliteMap2DProps) {
-  const [baseLayerId, setBaseLayerId] = useState<SatelliteBaseLayerId>('esri');
+  const [baseLayerId, setBaseLayerId] = useState<MapBaseLayerId>(activeSatelliteId);
+  const [sentinelUseFallback2024, setSentinelUseFallback2024] = useState(false);
   const [overlayOpacity, setOverlayOpacity] = useState<number>(0.82);
   const [showAlignPanel, setShowAlignPanel] = useState<boolean>(false);
   const [fitTrigger, setFitTrigger] = useState<number>(0);
 
-  const activeLayer = SATELLITE_BASE_LAYERS[baseLayerId];
+  // Sincronizar si el usuario cambia la fuente satelital desde 3D o desde el Radar
+  useEffect(() => {
+    setBaseLayerId((prev) => (IMAGERY_LAYERS[prev].isSatellite ? activeSatelliteId : prev));
+  }, [activeSatelliteId]);
+
+  const maptilerAvailable = (() => {
+    void apiKeyVersion;
+    return isImageryLayerAvailable('maptiler-sat');
+  })();
+
+  const effectiveLayerId: MapBaseLayerId =
+    baseLayerId === 'maptiler-sat' && !maptilerAvailable ? 'esri-hd' : baseLayerId;
+  const activeLayer = IMAGERY_LAYERS[effectiveLayerId];
+  const activeTileUrl =
+    activeLayer.getLeafletUrl(
+      effectiveLayerId === 'sentinel2-recent' ? sentinelUseFallback2024 : false,
+    ) ?? IMAGERY_LAYERS['esri-hd'].getLeafletUrl()!;
 
   // Helper para proyectar cualquier punto local (x, y) a coordenadas GPS visuales alineadas al fondo satelital
   const toDisplayLatLng = useMemo(() => {
@@ -166,11 +194,20 @@ export function SatelliteMap2D({
         className="h-full w-full"
       >
         <TileLayer
-          key={activeLayer.id}
-          url={activeLayer.url}
+          key={`${activeLayer.id}-${sentinelUseFallback2024 ? '2024' : '2025'}-${apiKeyVersion}`}
+          url={activeTileUrl}
           attribution={activeLayer.attribution}
           maxZoom={activeLayer.maxZoom}
           maxNativeZoom={activeLayer.maxNativeZoom}
+          eventHandlers={
+            effectiveLayerId === 'sentinel2-recent' && !sentinelUseFallback2024
+              ? {
+                  tileerror: () => {
+                    setSentinelUseFallback2024(true);
+                  },
+                }
+              : undefined
+          }
         />
 
         <MapViewportSync boundsLatLng={polygonLatLngs} fitTrigger={fitTrigger} />
@@ -387,22 +424,45 @@ export function SatelliteMap2D({
 
       {/* Selector de capa base + opacidad (esquina superior derecha) */}
       <div className="absolute top-3 right-3 z-[500] flex flex-col items-end gap-2">
-        <div className="flex items-center gap-1 rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-md backdrop-blur-xs">
+        <div className="flex flex-wrap items-center justify-end gap-1 rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-md backdrop-blur-xs">
           <Layers className="ml-1.5 h-3.5 w-3.5 text-slate-500" />
-          {(Object.keys(SATELLITE_BASE_LAYERS) as SatelliteBaseLayerId[]).map((id) => {
-            const active = baseLayerId === id;
+          {MAP_2D_LAYER_IDS.map((id) => {
+            const layerDef = IMAGERY_LAYERS[id];
+            const active = effectiveLayerId === id;
+            const missingKey = id === 'maptiler-sat' && !maptilerAvailable;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setBaseLayerId(id)}
-                className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                title={
+                  missingKey
+                    ? 'Requiere API Key gratuita ($0) — clic para configurar'
+                    : layerDef.name
+                }
+                onClick={() => {
+                  if (missingKey) {
+                    onOpenApiKeys();
+                    return;
+                  }
+                  setBaseLayerId(id);
+                  if (layerDef.isSatellite) {
+                    onChangeSatelliteId(id as SatelliteImageryId);
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
                   active
                     ? 'bg-emerald-700 text-white shadow-2xs'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    : missingKey
+                      ? 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
-                {SATELLITE_BASE_LAYERS[id].label}
+                <span>{layerDef.shortLabel}</span>
+                {missingKey && (
+                  <span className="rounded bg-amber-200/90 px-1 text-[9px] font-extrabold text-amber-950">
+                    Requiere API Key $0
+                  </span>
+                )}
               </button>
             );
           })}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiKeysModal,
   ControlSidebar,
+  CoverageRadarWidget,
   DefineTerrainModal,
   HeaderBar,
   PlotCanvas2D,
@@ -21,6 +22,7 @@ import {
   SOTARA_PLOT_METADATA,
   adjustEdgeLength,
   assessRowErosionRisk,
+  buildRadarZoneKey,
   computeBoundingBox,
   computePolygonMetrics,
   computeSolarPosition,
@@ -34,14 +36,18 @@ import {
   reconstructQuadFromSidesAndDiagonal,
   resolveElevationSourceId,
   resmoothDemGrid,
+  scanCoverageRadar,
   type ElevationSourceId,
+  type GeoBbox,
   type GpsCoord,
   type GpsVertexSeed,
   type LocalFrame,
   type ObstacleKind,
   type PlotVertex,
   type Point2D,
+  type RadarScanReport,
   type SatelliteAlignmentOffset,
+  type SatelliteImageryId,
   type SolarConfig,
   type TerrainObstacle,
   type TerrainSlopeConfig,
@@ -216,6 +222,10 @@ export function App() {
   const [satAlignment, setSatAlignment] = useState<SatelliteAlignmentOffset>(
     DEFAULT_SATELLITE_ALIGNMENT,
   );
+  const [activeSatelliteId, setActiveSatelliteId] = useState<SatelliteImageryId>('esri-hd');
+  const [radarReport, setRadarReport] = useState<RadarScanReport | null>(null);
+  const [radarScanning, setRadarScanning] = useState(false);
+  const radarAbortRef = useRef<AbortController | null>(null);
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
     message: string;
@@ -673,12 +683,84 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [activeElevationSource, polygonGpsSignature, runElevationFetch]);
 
-  // Limpiar cualquier descarga en curso al desmontar
+  // Limpiar cualquier descarga DEM o radar en curso al desmontar
   useEffect(() => {
     return () => {
       demAbortRef.current?.abort();
+      radarAbortRef.current?.abort();
     };
   }, []);
+
+  // Radar de Cobertura y Precisión en segundo plano (debounce 800 ms, caché espacial por zona ~110 m).
+  // Cambiar sliders de plantas, postes, sombras o suavizado DEM genera CERO peticiones.
+  const plotCentroidGps = useMemo(
+    () => localToGps(metrics.centroid, frame),
+    [frame, metrics.centroid],
+  );
+  const plotGeoBbox = useMemo<GeoBbox>(() => {
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    for (const v of vertices) {
+      if (v.gps.lat < minLat) minLat = v.gps.lat;
+      if (v.gps.lat > maxLat) maxLat = v.gps.lat;
+      if (v.gps.lng < minLng) minLng = v.gps.lng;
+      if (v.gps.lng > maxLng) maxLng = v.gps.lng;
+    }
+    return {
+      minLat: Number.isFinite(minLat) ? minLat : plotCentroidGps.lat,
+      maxLat: Number.isFinite(maxLat) ? maxLat : plotCentroidGps.lat,
+      minLng: Number.isFinite(minLng) ? minLng : plotCentroidGps.lng,
+      maxLng: Number.isFinite(maxLng) ? maxLng : plotCentroidGps.lng,
+    };
+  }, [plotCentroidGps.lat, plotCentroidGps.lng, vertices]);
+
+  const radarZoneKey = useMemo(
+    () => buildRadarZoneKey(plotCentroidGps.lat, plotCentroidGps.lng),
+    [plotCentroidGps.lat, plotCentroidGps.lng],
+  );
+  const plotGeoBboxRef = useRef<GeoBbox>(plotGeoBbox);
+  plotGeoBboxRef.current = plotGeoBbox;
+  const plotCentroidGpsRef = useRef<GpsCoord>(plotCentroidGps);
+  plotCentroidGpsRef.current = plotCentroidGps;
+
+  const triggerRadarScan = useCallback(async (forceRefresh = false) => {
+    radarAbortRef.current?.abort();
+    const controller = new AbortController();
+    radarAbortRef.current = controller;
+    setRadarScanning(true);
+    try {
+      const report = await scanCoverageRadar(plotCentroidGpsRef.current, plotGeoBboxRef.current, {
+        signal: controller.signal,
+        forceRefresh,
+      });
+      if (!controller.signal.aborted) {
+        setRadarReport(report);
+      }
+    } catch {
+      // Cancelación normal por AbortController o fallo aislado
+    } finally {
+      if (radarAbortRef.current === controller) {
+        setRadarScanning(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void triggerRadarScan(false);
+    }, 800);
+    return () => {
+      window.clearTimeout(timer);
+      radarAbortRef.current?.abort();
+    };
+  }, [radarZoneKey, triggerRadarScan]);
+
+  const isSmallPlot = useMemo(
+    () => isSmallPlotForDem(metrics.bounds, metrics.areaM2),
+    [metrics.areaM2, metrics.bounds],
+  );
 
   const handleAlignRowsToContour = useCallback((recommendedAngleDeg: number) => {
     setPlantingConfig((prev) => ({
@@ -1130,6 +1212,19 @@ export function App() {
         onOpenPlotManager={() => setIsPlotManagerOpen(true)}
         onOpenApiKeys={() => setIsApiKeysOpen(true)}
         onOpenDefineTerrain={() => setIsDefineTerrainOpen(true)}
+        radarSlot={
+          <CoverageRadarWidget
+            report={radarReport}
+            isScanning={radarScanning}
+            isSmallPlot={isSmallPlot}
+            centroidGps={plotCentroidGps}
+            activeSatelliteId={activeSatelliteId}
+            apiKeyVersion={apiKeyVersion}
+            onSelectSatelliteLayer={setActiveSatelliteId}
+            onOpenApiKeys={() => setIsApiKeysOpen(true)}
+            onRescan={() => void triggerRadarScan(true)}
+          />
+        }
         onLoadSotaraExample={handleResetAll}
         viewMode={viewMode}
         onChangeViewMode={setViewMode}
@@ -1278,6 +1373,10 @@ export function App() {
                       obstacles={obstacles}
                       satAlignment={satAlignment}
                       onChangeSatAlignment={setSatAlignment}
+                      activeSatelliteId={activeSatelliteId}
+                      onChangeSatelliteId={setActiveSatelliteId}
+                      onOpenApiKeys={() => setIsApiKeysOpen(true)}
+                      apiKeyVersion={apiKeyVersion}
                       onEditVertexGps={handleUpdateVertexGps}
                       showPlants={showPlants}
                       showCanopies={showCanopies}
@@ -1340,6 +1439,8 @@ export function App() {
                   solarConfig={solarConfig}
                   solarPos={solarPos}
                   satAlignment={satAlignment}
+                  activeSatelliteId={activeSatelliteId}
+                  onChangeSatelliteId={setActiveSatelliteId}
                   selectedPostId={selectedPostId}
                   onSelectPost={handleSelectPost}
                   isComputingWorker={isComputing}

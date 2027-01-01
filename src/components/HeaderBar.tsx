@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import {
   Box,
   CircleDot,
@@ -34,6 +35,7 @@ interface HeaderBarProps {
   onOpenPlotManager: () => void;
   onOpenApiKeys: () => void;
   onOpenDefineTerrain: () => void;
+  radarSlot?: ReactNode;
   onLoadSotaraExample: () => void;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
@@ -66,6 +68,7 @@ export function HeaderBar({
   onOpenPlotManager,
   onOpenApiKeys,
   onOpenDefineTerrain,
+  radarSlot,
   onLoadSotaraExample,
   viewMode,
   onChangeViewMode,
@@ -215,6 +218,8 @@ export function HeaderBar({
             <div className="h-5 w-px bg-slate-200" />
           </>
         )}
+
+        {radarSlot}
 
         <button
           type="button"

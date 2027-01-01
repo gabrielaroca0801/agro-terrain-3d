@@ -1,3 +1,4 @@
+import { IMAGERY_LAYERS, type SatelliteImageryId } from './imagery/layers';
 import type { GpsCoord, LocalFrame } from './types';
 
 export type SatelliteBaseLayerId = 'esri' | 'opentopomap' | 'osm';
@@ -23,13 +24,13 @@ export interface BaseLayerConfig {
   maxZoom: number;
 }
 
+/** Compatibilidad retroactiva con capas 2D anteriores */
 export const SATELLITE_BASE_LAYERS: Record<SatelliteBaseLayerId, BaseLayerConfig> = {
   esri: {
     id: 'esri',
     label: 'Satélite (Esri)',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    attribution:
-      'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+    attribution: IMAGERY_LAYERS['esri-hd'].attribution,
     maxNativeZoom: 18,
     maxZoom: 22,
   },
@@ -37,8 +38,7 @@ export const SATELLITE_BASE_LAYERS: Record<SatelliteBaseLayerId, BaseLayerConfig
     id: 'opentopomap',
     label: 'Topográfico',
     url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
-    attribution:
-      'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+    attribution: IMAGERY_LAYERS.opentopomap.attribution,
     maxNativeZoom: 17,
     maxZoom: 22,
   },
@@ -46,8 +46,7 @@ export const SATELLITE_BASE_LAYERS: Record<SatelliteBaseLayerId, BaseLayerConfig
     id: 'osm',
     label: 'Calles (OSM)',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution:
-      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    attribution: IMAGERY_LAYERS.osm.attribution,
     maxNativeZoom: 19,
     maxZoom: 22,
   },
@@ -151,21 +150,51 @@ export function computeVertexUvOnTileGrid(
   return { u, v };
 }
 
-function loadCorsImage(url: string, timeoutMs = 8000): Promise<HTMLImageElement> {
+/** Caché LRU en memoria de tiles satelitales decodificados por fuente (máx. 120 tiles) */
+const MAX_IMAGERY_TILE_CACHE = 120;
+const imageryTileCache = new Map<string, HTMLImageElement>();
+
+function getCachedImageryTile(cacheKey: string): HTMLImageElement | null {
+  const hit = imageryTileCache.get(cacheKey);
+  if (!hit) return null;
+  imageryTileCache.delete(cacheKey);
+  imageryTileCache.set(cacheKey, hit);
+  return hit;
+}
+
+function putCachedImageryTile(cacheKey: string, img: HTMLImageElement): void {
+  if (imageryTileCache.has(cacheKey)) {
+    imageryTileCache.delete(cacheKey);
+  } else if (imageryTileCache.size >= MAX_IMAGERY_TILE_CACHE) {
+    const oldest = imageryTileCache.keys().next().value;
+    if (oldest !== undefined) imageryTileCache.delete(oldest);
+  }
+  imageryTileCache.set(cacheKey, img);
+}
+
+function loadCorsImage(
+  url: string,
+  cacheKey: string,
+  timeoutMs = 8000,
+): Promise<HTMLImageElement> {
+  const cached = getCachedImageryTile(cacheKey);
+  if (cached) return Promise.resolve(cached);
+
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     const timer = window.setTimeout(() => {
-      reject(new Error(`Timeout cargando tile ${url}`));
+      reject(new Error(`Timeout cargando tile ${cacheKey}`));
     }, timeoutMs);
 
     img.onload = () => {
       window.clearTimeout(timer);
+      putCachedImageryTile(cacheKey, img);
       resolve(img);
     };
     img.onerror = () => {
       window.clearTimeout(timer);
-      reject(new Error(`Error de red/CORS cargando tile ${url}`));
+      reject(new Error(`Error de red/CORS cargando tile ${cacheKey}`));
     };
     img.src = url;
   });
@@ -174,6 +203,9 @@ function loadCorsImage(url: string, timeoutMs = 8000): Promise<HTMLImageElement>
 export interface StitchedSatelliteTexture {
   canvas: HTMLCanvasElement;
   grid: TileGridSpec;
+  sourceId: SatelliteImageryId;
+  attribution: string;
+  usedFallbackYear?: boolean;
 }
 
 /**
@@ -202,16 +234,19 @@ function isLikelyEsriPlaceholder(ctx: CanvasRenderingContext2D, width: number, h
   return total > 0 && greyCount / total > 0.78;
 }
 
-async function fetchEsriCanvasAtZoom(
+async function fetchSourceCanvasAtZoom(
+  sourceId: SatelliteImageryId,
   gpsCorners: GpsCoord[],
   zoom: number,
+  useFallback = false,
 ): Promise<{ result: StitchedSatelliteTexture; isPlaceholder: boolean } | null> {
+  const layer = IMAGERY_LAYERS[sourceId];
   const grid = computeTileGridForGpsPoints(gpsCorners, zoom);
   if (grid.numTilesX * grid.numTilesY > 25) {
     return null;
   }
 
-  const tileSize = 256;
+  const tileSize = sourceId === 'maptiler-sat' ? 512 : 256;
   const canvas = document.createElement('canvas');
   canvas.width = grid.numTilesX * tileSize;
   canvas.height = grid.numTilesY * tileSize;
@@ -221,15 +256,30 @@ async function fetchEsriCanvasAtZoom(
   ctx.fillStyle = '#6d9258';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+  let usedFallbackYear = useFallback;
   const jobs: Promise<boolean>[] = [];
+
   for (let tx = grid.txMin; tx <= grid.txMax; tx++) {
     for (let ty = grid.tyMin; ty <= grid.tyMax; ty++) {
-      const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${grid.zoom}/${ty}/${tx}`;
+      const primaryUrl = layer.getTileUrl(grid.zoom, tx, ty, useFallback);
+      if (!primaryUrl) return null;
+      const cacheKey = `${sourceId}:${useFallback ? 'fb' : 'p'}:${grid.zoom}/${tx}/${ty}`;
       const drawX = (tx - grid.txMin) * tileSize;
       const drawY = (ty - grid.tyMin) * tileSize;
 
       jobs.push(
-        loadCorsImage(url)
+        loadCorsImage(primaryUrl, cacheKey)
+          .catch(async () => {
+            // Fallback automático 2025 -> 2024 para Sentinel-2 si responde 404
+            if (!useFallback && layer.hasFallbackUrl) {
+              const fbUrl = layer.getTileUrl(grid.zoom, tx, ty, true);
+              if (fbUrl) {
+                usedFallbackYear = true;
+                return loadCorsImage(fbUrl, `${sourceId}:fb:${grid.zoom}/${tx}/${ty}`);
+              }
+            }
+            throw new Error('Tile no disponible');
+          })
           .then((img) => {
             ctx.drawImage(img, drawX, drawY, tileSize, tileSize);
             return true;
@@ -246,27 +296,54 @@ async function fetchEsriCanvasAtZoom(
 
   // Verificar que el canvas no haya quedado taint por CORS antes de pasarlo a WebGL
   try {
-    const isPlaceholder = isLikelyEsriPlaceholder(ctx, canvas.width, canvas.height);
-    return { result: { canvas, grid }, isPlaceholder };
+    const isPlaceholder =
+      sourceId === 'esri-hd' ? isLikelyEsriPlaceholder(ctx, canvas.width, canvas.height) : false;
+    return {
+      result: {
+        canvas,
+        grid,
+        sourceId,
+        attribution: layer.attribution,
+        usedFallbackYear,
+      },
+      isPlaceholder,
+    };
   } catch {
     return null;
   }
 }
 
 /**
- * Descarga los tiles de Esri World Imagery para el bounding box del lote en un canvas offscreen
- * para usarlo como CanvasTexture en Three.js. Si el zoom solicitado devuelve el placeholder gris
- * de Esri, desciende automáticamente (18 -> 17 -> 16) hasta encontrar imagen satelital real.
+ * Descarga y ensambla en un canvas offscreen la textura satelital 3D para cualquiera
+ * de las 3 fuentes soportadas (`esri-hd`, `maptiler-sat`, `sentinel2-recent`),
+ * con caché LRU por fuente, CORS anónimo y fallback automático.
  */
-export async function fetchEsriSatelliteCanvas(
+export async function fetchSatelliteTextureCanvas(
+  sourceId: SatelliteImageryId,
   gpsCorners: GpsCoord[],
-  preferredZoom = 18,
 ): Promise<StitchedSatelliteTexture | null> {
   if (typeof document === 'undefined' || gpsCorners.length === 0) return null;
 
+  if (sourceId === 'sentinel2-recent') {
+    for (let z = 14; z >= 12; z--) {
+      const attempt = await fetchSourceCanvasAtZoom('sentinel2-recent', gpsCorners, z, false);
+      if (attempt) return attempt.result;
+    }
+    return null;
+  }
+
+  if (sourceId === 'maptiler-sat') {
+    for (let z = 18; z >= 15; z--) {
+      const attempt = await fetchSourceCanvasAtZoom('maptiler-sat', gpsCorners, z, false);
+      if (attempt) return attempt.result;
+    }
+    return null;
+  }
+
+  // Esri HD: desciende automáticamente si el zoom más alto devuelve placeholder gris
   let fallbackResult: StitchedSatelliteTexture | null = null;
-  for (let z = preferredZoom; z >= 15; z--) {
-    const attempt = await fetchEsriCanvasAtZoom(gpsCorners, z);
+  for (let z = 18; z >= 15; z--) {
+    const attempt = await fetchSourceCanvasAtZoom('esri-hd', gpsCorners, z, false);
     if (!attempt) continue;
     if (!attempt.isPlaceholder) {
       return attempt.result;
@@ -274,5 +351,21 @@ export async function fetchEsriSatelliteCanvas(
     fallbackResult = attempt.result;
   }
 
+  return fallbackResult;
+}
+
+/** Alias retrocompatible para consumidores existentes */
+export async function fetchEsriSatelliteCanvas(
+  gpsCorners: GpsCoord[],
+  preferredZoom = 18,
+): Promise<StitchedSatelliteTexture | null> {
+  if (typeof document === 'undefined' || gpsCorners.length === 0) return null;
+  let fallbackResult: StitchedSatelliteTexture | null = null;
+  for (let z = preferredZoom; z >= 15; z--) {
+    const attempt = await fetchSourceCanvasAtZoom('esri-hd', gpsCorners, z, false);
+    if (!attempt) continue;
+    if (!attempt.isPlaceholder) return attempt.result;
+    fallbackResult = attempt.result;
+  }
   return fallbackResult;
 }
