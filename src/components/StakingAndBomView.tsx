@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
 import {
-  CheckSquare,
   ClipboardList,
   DollarSign,
   Download,
@@ -10,9 +9,15 @@ import {
   Printer,
   RotateCcw,
   Search,
-  Square,
   Upload,
 } from 'lucide-react';
+import {
+  FIELD_STATUS_META,
+  cycleFieldWorkStatus,
+  getFieldWorkStatus,
+  type FieldProgressMap,
+  type FieldWorkStatus,
+} from '../ar';
 import {
   SOTARA_PLOT_METADATA,
   formatCardinalFromAzimuth,
@@ -43,6 +48,8 @@ interface StakingAndBomViewProps {
   frame: LocalFrame;
   plantingLayout: PlantingLayoutResult;
   structure: TrellisStructureSummary;
+  fieldProgress: FieldProgressMap;
+  onSetFieldWorkStatus: (id: string, status: FieldWorkStatus) => void;
   onSaveConfigJson: () => void;
   onLoadConfigJson: (file: File) => void;
   ioFeedback: { kind: 'success' | 'error'; message: string } | null;
@@ -56,6 +63,8 @@ export function StakingAndBomView({
   frame,
   plantingLayout,
   structure,
+  fieldProgress,
+  onSetFieldWorkStatus,
   onSaveConfigJson,
   onLoadConfigJson,
   ioFeedback,
@@ -64,7 +73,6 @@ export function StakingAndBomView({
   const [filter, setFilter] = useState<StakingFilter>('all');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('id');
-  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [showPlanPreview, setShowPlanPreview] = useState(true);
   const [currency, setCurrency] = useState<CurrencyCode>('COP');
   const [unitPrices, setUnitPrices] = useState<BudgetUnitPrices>(DEFAULT_UNIT_PRICES_COP);
@@ -125,13 +133,20 @@ export function StakingAndBomView({
     });
   }, [filter, search, sortKey, staking.rows]);
 
-  const checkedCount = useMemo(
-    () => filteredRows.filter((r) => checkedIds[r.id]).length,
-    [checkedIds, filteredRows],
-  );
+  const progressCounts = useMemo(() => {
+    let marked = 0;
+    let done = 0;
+    for (const r of filteredRows) {
+      const st = getFieldWorkStatus(fieldProgress, r.id);
+      if (st === 'marked') marked++;
+      else if (st === 'done') done++;
+    }
+    return { marked, done };
+  }, [fieldProgress, filteredRows]);
 
-  const handleToggleChecked = (id: string) => {
-    setCheckedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const handleCycleStatus = (id: string) => {
+    const curr = getFieldWorkStatus(fieldProgress, id);
+    onSetFieldWorkStatus(id, cycleFieldWorkStatus(curr));
   };
 
   const handleExportCsv = () => {
@@ -549,9 +564,10 @@ export function StakingAndBomView({
               </p>
             </div>
 
-            {checkedCount > 0 && (
+            {(progressCounts.marked > 0 || progressCounts.done > 0) && (
               <span className="font-mono-tabular self-start rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-900 sm:self-auto print:hidden">
-                Marcados en campo: {checkedCount}/{filteredRows.length}
+                Avance obra: {progressCounts.done} listos · {progressCounts.marked} trazados /{' '}
+                {filteredRows.length}
               </span>
             )}
           </div>
@@ -612,7 +628,7 @@ export function StakingAndBomView({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-100/90 text-[10.5px] font-bold tracking-wide text-slate-600 uppercase">
-                  <th className="w-9 px-2 py-2.5 text-center">OK</th>
+                  <th className="w-24 px-2 py-2.5 text-center">Avance</th>
                   <th className="px-2.5 py-2.5">ID</th>
                   <th className="px-2.5 py-2.5">Tipo / Detalle</th>
                   <th className="px-2.5 py-2.5 text-right">Avance P1→P2</th>
@@ -628,23 +644,30 @@ export function StakingAndBomView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredRows.map((row) => {
-                  const isDone = Boolean(checkedIds[row.id]);
+                  const status = getFieldWorkStatus(fieldProgress, row.id);
+                  const isDone = status === 'done';
+                  const isMarked = status === 'marked';
                   const isPost = row.category === 'post';
                   return (
                     <tr
                       key={`${row.category}-${row.id}`}
-                      onClick={() => handleToggleChecked(row.id)}
+                      onClick={() => handleCycleStatus(row.id)}
                       className={`cursor-pointer transition hover:bg-slate-50 ${
-                        isDone ? 'bg-emerald-50/35 opacity-60' : ''
+                        isDone ? 'bg-emerald-50/40 opacity-70' : isMarked ? 'bg-amber-50/40' : ''
                       }`}
                     >
                       <td className="px-2 py-2 text-center">
-                        <span className="inline-flex items-center justify-center print:hidden">
-                          {isDone ? (
-                            <CheckSquare className="h-4 w-4 text-emerald-700" />
-                          ) : (
-                            <Square className="h-4 w-4 text-slate-300" />
-                          )}
+                        <span
+                          title="Clic para alternar Pendiente → Trazado → Listo (sincronizado con Cámara AR)"
+                          className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-bold print:hidden ${
+                            isDone
+                              ? 'bg-emerald-600 text-white'
+                              : isMarked
+                                ? 'bg-amber-200 text-amber-950'
+                                : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {FIELD_STATUS_META[status].shortLabel}
                         </span>
                         <span className="hidden font-mono text-xs print:inline">☐</span>
                       </td>

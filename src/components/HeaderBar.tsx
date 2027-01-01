@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import {
   Box,
+  Camera,
   CircleDot,
   ClipboardList,
   Columns2,
@@ -22,7 +23,7 @@ import {
 import { useI18n } from '../i18n';
 
 export type SnapStepM = 0 | 0.1 | 0.5 | 1;
-export type ViewMode = '2d' | 'split' | '3d' | 'staking';
+export type ViewMode = '2d' | 'split' | '3d' | 'staking' | 'ar';
 
 interface HeaderBarProps {
   plotName: string;
@@ -122,6 +123,7 @@ export function HeaderBar({
             { id: 'split', label: t('viewSplit'), icon: Columns2 },
             { id: '3d', label: t('view3d'), icon: Box },
             { id: 'staking', label: t('viewStaking'), icon: ClipboardList },
+            { id: 'ar', label: t('viewAr'), icon: Camera },
           ] as const
         ).map(({ id, label, icon: Icon }) => {
           const active = viewMode === id;

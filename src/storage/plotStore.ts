@@ -22,6 +22,7 @@ import {
   type PlantingConfig,
 } from '../layout';
 import { DEFAULT_STRUCTURE_CONFIG, type StructureConfig } from '../structure';
+import type { FieldProgressMap } from '../ar';
 
 export interface PlotScenarioState {
   plotName: string;
@@ -39,6 +40,7 @@ export interface PlotScenarioState {
   solarConfig: SolarConfig;
   isTapeCalibrated: boolean;
   satAlignment: SatelliteAlignmentOffset;
+  fieldProgress?: FieldProgressMap;
 }
 
 export interface StoredPlotScenario {

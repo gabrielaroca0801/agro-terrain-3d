@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiKeysModal,
+  ArFieldView,
   ControlSidebar,
   CoverageRadarWidget,
   DefineTerrainModal,
@@ -80,6 +81,14 @@ import {
   computeBillOfMaterials,
   type StructureConfig,
 } from './structure';
+import {
+  buildPlotProgressFingerprint,
+  loadFieldProgress,
+  saveFieldProgress,
+  updateFieldWorkEntry,
+  type FieldProgressMap,
+  type FieldWorkStatus,
+} from './ar';
 import { useAgroComputeWorker } from './workers/useAgroComputeWorker';
 import { useI18n } from './i18n';
 import {
@@ -117,6 +126,7 @@ interface SavedProjectConfig {
     solarConfig?: SolarConfig;
     isTapeCalibrated?: boolean;
     satAlignment?: SatelliteAlignmentOffset;
+    fieldProgress?: FieldProgressMap;
   };
 }
 
@@ -250,6 +260,7 @@ export function App() {
   const [radarReport, setRadarReport] = useState<RadarScanReport | null>(null);
   const [radarScanning, setRadarScanning] = useState(false);
   const radarAbortRef = useRef<AbortController | null>(null);
+  const [fieldProgress, setFieldProgress] = useState<FieldProgressMap>({});
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
     message: string;
@@ -322,6 +333,9 @@ export function App() {
         ? { ...DEFAULT_SATELLITE_ALIGNMENT, ...st.satAlignment }
         : DEFAULT_SATELLITE_ALIGNMENT,
     );
+    if (st.fieldProgress && typeof st.fieldProgress === 'object') {
+      setFieldProgress(st.fieldProgress);
+    }
     setSelectedVertexIndex(null);
     setSelectedPlantKey(null);
     setSelectedPostId(null);
@@ -1167,6 +1181,27 @@ export function App() {
     [metrics.areaM2, metrics.bounds],
   );
 
+  // Sincronización automática del avance de obra (AR / 2D / Replanteo) en localStorage por lote
+  const plotProgressFingerprint = useMemo(
+    () => buildPlotProgressFingerprint(vertices),
+    [vertices],
+  );
+
+  useEffect(() => {
+    setFieldProgress(loadFieldProgress(plotProgressFingerprint));
+  }, [plotProgressFingerprint]);
+
+  const handleSetFieldWorkStatus = useCallback(
+    (id: string, status: FieldWorkStatus, note?: string) => {
+      setFieldProgress((prev) => {
+        const next = updateFieldWorkEntry(prev, id, status, note);
+        saveFieldProgress(plotProgressFingerprint, next);
+        return next;
+      });
+    },
+    [plotProgressFingerprint],
+  );
+
   const handleAlignRowsToContour = useCallback((recommendedAngleDeg: number) => {
     setPlantingConfig((prev) => ({
       ...prev,
@@ -1338,6 +1373,7 @@ export function App() {
         solarConfig,
         isTapeCalibrated,
         satAlignment,
+        fieldProgress,
       },
       summary: {
         areaM2: Number(metrics.areaM2.toFixed(2)),
@@ -1430,6 +1466,9 @@ export function App() {
             ? { ...DEFAULT_SATELLITE_ALIGNMENT, ...st.satAlignment }
             : DEFAULT_SATELLITE_ALIGNMENT,
         );
+        if (st.fieldProgress && typeof st.fieldProgress === 'object') {
+          setFieldProgress(st.fieldProgress);
+        }
         setSelectedVertexIndex(null);
         setSelectedPlantKey(null);
         setSelectedPostId(null);
@@ -1495,11 +1534,13 @@ export function App() {
         solarConfig,
         isTapeCalibrated,
         satAlignment,
+        fieldProgress,
       },
     }),
     [
       baseLocalPoints,
       customCrops,
+      fieldProgress,
       frame,
       isSotaraExample,
       isTapeCalibrated,
@@ -1652,7 +1693,22 @@ export function App() {
         onExportJson={handleSaveConfigJson}
       />
 
-      {viewMode === 'staking' ? (
+      {viewMode === 'ar' ? (
+        <main className="min-h-0 flex-1">
+          <ArFieldView
+            plotName={plotName}
+            vertices={vertices}
+            metrics={metrics}
+            frame={frame}
+            plantingLayout={plantingLayout}
+            structure={structure}
+            slopeConfig={resolvedSlopeConfig}
+            fieldProgress={fieldProgress}
+            onSetFieldWorkStatus={(id, status) => handleSetFieldWorkStatus(id, status)}
+            onExitArView={() => setViewMode('split')}
+          />
+        </main>
+      ) : viewMode === 'staking' ? (
         <main className="min-h-0 flex-1 print:block">
           <StakingAndBomView
             vertices={vertices}
@@ -1660,6 +1716,8 @@ export function App() {
             frame={frame}
             plantingLayout={plantingLayout}
             structure={structure}
+            fieldProgress={fieldProgress}
+            onSetFieldWorkStatus={(id, status) => handleSetFieldWorkStatus(id, status)}
             onSaveConfigJson={handleSaveConfigJson}
             onLoadConfigJson={handleLoadConfigJson}
             ioFeedback={ioFeedback}
@@ -1821,6 +1879,7 @@ export function App() {
                       showCanopies={showCanopies}
                       showStructure={showStructure}
                       snapStepM={snapStepM}
+                      fieldProgress={fieldProgress}
                     />
                   )}
                 </div>

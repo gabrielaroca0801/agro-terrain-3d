@@ -15,6 +15,7 @@ import {
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
 import type { TrellisStructureSummary } from '../structure';
+import { getFieldWorkStatus, type FieldProgressMap } from '../ar';
 import type { SnapStepM } from './HeaderBar';
 
 interface PlotCanvas2DProps {
@@ -51,6 +52,7 @@ interface PlotCanvas2DProps {
   showCanopies: boolean;
   showStructure: boolean;
   snapStepM: SnapStepM;
+  fieldProgress?: FieldProgressMap;
 }
 
 interface Camera {
@@ -110,6 +112,7 @@ export function PlotCanvas2D({
   showCanopies,
   showStructure,
   snapStepM,
+  fieldProgress,
 }: PlotCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -809,6 +812,9 @@ export function PlotCanvas2D({
               const isMaracuya = plant.species === 'maracuya';
               const isDanger = plant.active && plant.overlapSeverity === 'danger';
               const isWarn = plant.active && plant.overlapSeverity === 'warning';
+              const workStatus = fieldProgress
+                ? getFieldWorkStatus(fieldProgress, plant.code)
+                : 'pending';
 
               const stemColor = !plant.active
                 ? '#94a3b8'
@@ -871,6 +877,31 @@ export function PlotCanvas2D({
                         strokeWidth={1.8}
                       />
                       <circle cx={sp.x} cy={sp.y} r={1.6} fill="#ffffff" />
+                      {workStatus === 'marked' && (
+                        <circle
+                          cx={sp.x}
+                          cy={sp.y}
+                          r={8.5}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth={2}
+                          strokeDasharray="2.5 2"
+                          className="pointer-events-none"
+                        />
+                      )}
+                      {workStatus === 'done' && (
+                        <g className="pointer-events-none" transform={`translate(${sp.x + 5.5}, ${sp.y - 5.5})`}>
+                          <circle r={4.2} fill="#16a34a" stroke="#ffffff" strokeWidth={1.1} />
+                          <path
+                            d="M -1.8 0 L -0.4 1.5 L 2 -1.4"
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth={1.2}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </g>
+                      )}
                     </>
                   ) : (
                     <g>
@@ -1042,6 +1073,9 @@ export function PlotCanvas2D({
               const isCritical = post.status === 'critical';
               const isWarning = post.status === 'warning';
               const isSelected = selectedPostId === post.id;
+              const postWorkStatus = fieldProgress
+                ? getFieldWorkStatus(fieldProgress, post.id)
+                : 'pending';
               const sizePx = isHeavy ? 10 : post.role === 'perimeter' ? 8.5 : 7.5;
               const fill = isCritical
                 ? '#dc2626'
@@ -1082,6 +1116,34 @@ export function PlotCanvas2D({
                     stroke="#ffffff"
                     strokeWidth={1.4}
                   />
+                  {postWorkStatus === 'marked' && (
+                    <circle
+                      cx={sp.x}
+                      cy={sp.y}
+                      r={sizePx * 0.75 + 2.5}
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth={1.8}
+                      strokeDasharray="2 2"
+                      className="pointer-events-none"
+                    />
+                  )}
+                  {postWorkStatus === 'done' && (
+                    <g
+                      className="pointer-events-none"
+                      transform={`translate(${sp.x + sizePx * 0.55}, ${sp.y - sizePx * 0.55})`}
+                    >
+                      <circle r={4.2} fill="#16a34a" stroke="#ffffff" strokeWidth={1.1} />
+                      <path
+                        d="M -1.8 0 L -0.4 1.5 L 2 -1.4"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth={1.2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </g>
+                  )}
                   {camera.pxPerMeter >= 18 && post.role !== 'corner' && (
                     <text
                       x={sp.x}
