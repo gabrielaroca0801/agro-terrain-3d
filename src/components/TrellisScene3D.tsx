@@ -7,6 +7,8 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Download,
+  ExternalLink,
   Eye,
   Footprints,
   KeyRound,
@@ -15,9 +17,11 @@ import {
   Orbit,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   Satellite,
   Sun,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -31,16 +35,21 @@ import {
   getApiKeyStatus,
   getEffectiveSlopeStats,
   getMaxTerrainElevation,
+  getOpenTopoQuotaStatus,
   getRoofElevation,
   getTerrainElevation,
+  isFieldCalibrationActive,
   isImageryLayerAvailable,
+  isInUnitedStates,
   isSatelliteElevationSource,
   isSmallPlotForDem,
   localToGps,
   resolveElevationSourceId,
   shiftGpsByMeters,
   type ElevationSourceId,
+  type FieldLevelPoint,
   type LocalFrame,
+  type OpenTopoDatasetType,
   type PlotVertex,
   type Point2D,
   type PolygonMetrics,
@@ -83,10 +92,18 @@ interface TrellisScene3DProps {
   onSelectElevationSource: (sourceId: ElevationSourceId) => void;
   onChangeSlopeConfig: (patch: Partial<TerrainSlopeConfig>) => void;
   onChangeDemSmoothing: (smoothing: number) => void;
+  onFetchOpenTopoDem: (dataset: OpenTopoDatasetType) => void;
+  onFetchUsgs3depDem: () => void;
+  onUpdateFieldVertexElevation: (vertexId: string, elevationM: number) => void;
+  onAddFieldInternalPoint: () => void;
+  onUpdateFieldInternalPoint: (id: string, patch: Partial<FieldLevelPoint>) => void;
+  onRemoveFieldInternalPoint: (id: string) => void;
   onOpenApiKeys: () => void;
   demLoading?: boolean;
   demError?: string | null;
+  demDownloadFallbackUrl?: string | null;
   apiKeyVersion?: number;
+  openTopoQuotaVersion?: number;
   obstacles: TerrainObstacle[];
   solarConfig: SolarConfig;
   solarPos: SolarPositionResult;
@@ -216,7 +233,9 @@ function PlotTerrainMesh({
   enableShadows: boolean;
 }) {
   const activeSource = resolveElevationSourceId(slopeConfig);
+  const isFieldCal = isFieldCalibrationActive(slopeConfig);
   const isSatDem = isSatelliteElevationSource(activeSource) && Boolean(slopeConfig.demGrid);
+  const needsFineMesh = isSatDem || isFieldCal;
 
   const { plotGeo, meadowGeo, satPatchGeo } = useMemo(() => {
     let pGeo: THREE.BufferGeometry | null = null;
@@ -230,7 +249,7 @@ function PlotTerrainMesh({
       shape.closePath();
       const rawShapeGeo = new THREE.ShapeGeometry(shape, 1);
       rawShapeGeo.rotateX(-Math.PI / 2);
-      const sg = subdivideFlatTriangles(rawShapeGeo, isSatDem ? 3 : 2);
+      const sg = subdivideFlatTriangles(rawShapeGeo, needsFineMesh ? 3 : 2);
       rawShapeGeo.dispose();
 
       const posAttr = sg.attributes.position;
@@ -245,7 +264,7 @@ function PlotTerrainMesh({
       pGeo = sg;
     }
 
-    const segs = isSatDem ? 40 : 20;
+    const segs = needsFineMesh ? 40 : 20;
     const mGeo = new THREE.PlaneGeometry(160, 160, segs, segs);
     mGeo.rotateX(-Math.PI / 2);
     const mPos = mGeo.attributes.position;
@@ -282,7 +301,7 @@ function PlotTerrainMesh({
     }
 
     return { plotGeo: pGeo, meadowGeo: mGeo, satPatchGeo: patchGeo };
-  }, [centroid, frame, isSatDem, satAlignment, satData, slopeConfig, vertices]);
+  }, [centroid, frame, isSatDem, needsFineMesh, satAlignment, satData, slopeConfig, vertices]);
 
   useEffect(() => {
     return () => {
@@ -1099,10 +1118,18 @@ export function TrellisScene3D({
   onSelectElevationSource,
   onChangeSlopeConfig,
   onChangeDemSmoothing,
+  onFetchOpenTopoDem,
+  onFetchUsgs3depDem,
+  onUpdateFieldVertexElevation,
+  onAddFieldInternalPoint,
+  onUpdateFieldInternalPoint,
+  onRemoveFieldInternalPoint,
   onOpenApiKeys,
   demLoading = false,
   demError = null,
+  demDownloadFallbackUrl = null,
   apiKeyVersion = 0,
+  openTopoQuotaVersion = 0,
   obstacles,
   solarConfig,
   solarPos,
@@ -1612,59 +1639,87 @@ export function TrellisScene3D({
           {cameraMode === 'orbit' && isReliefPanelOpen && (() => {
             const activeSource = resolveElevationSourceId(slopeConfig);
             const isSat = isSatelliteElevationSource(activeSource);
+            const isFieldMode = activeSource === 'manual' && slopeConfig.manualSubMode === 'field';
             const dem = slopeConfig.demGrid ?? null;
             const smallPlot = isSmallPlotForDem(metrics.bounds, metrics.areaM2);
+            const centroidGps = localToGps(metrics.centroid, frame);
+            const inUs = isInUnitedStates(centroidGps.lat, centroidGps.lng);
+
             const maptilerStatus = (() => {
               void apiKeyVersion;
               return getApiKeyStatus('maptiler');
             })();
+            const openTopoStatus = (() => {
+              void apiKeyVersion;
+              return getApiKeyStatus('opentopography');
+            })();
+            const openTopoQuota = (() => {
+              void openTopoQuotaVersion;
+              return getOpenTopoQuotaStatus();
+            })();
+            const openTopoDataset: OpenTopoDatasetType =
+              slopeConfig.openTopoDataset === 'USGS10m' && inUs ? 'USGS10m' : 'COP30';
 
             // Diagnóstico técnico en vivo (escala real 1:1)
+            const fieldStats = slopeConfig.fieldStats;
             const manualVertexElevs =
-              activeSource === 'manual'
+              activeSource === 'manual' && !isFieldMode
                 ? vertices.map((v) => getTerrainElevation(v.pos, metrics.centroid, frame, slopeConfig))
                 : [0];
             const manualMin = Math.min(...manualVertexElevs);
             const manualMax = Math.max(...manualVertexElevs);
             const manualDelta = Math.max(0, manualMax - manualMin);
             const manualSlopePct =
-              activeSource === 'manual'
+              activeSource === 'manual' && !isFieldMode
                 ? Number((Math.tan((slopeConfig.slopeDeg * Math.PI) / 180) * 100).toFixed(1))
                 : 0;
 
             const diagMinMax =
               isSat && dem
                 ? `${dem.minMsnm.toFixed(1)} / ${dem.maxMsnm.toFixed(1)} m`
-                : activeSource === 'manual'
-                  ? `${manualMin.toFixed(2)} / ${manualMax.toFixed(2)} m (rel.)`
-                  : '0.0 / 0.0 m (rel.)';
+                : isFieldMode && fieldStats
+                  ? `${fieldStats.minRelM.toFixed(2)} / ${fieldStats.maxRelM.toFixed(2)} m (rel.)`
+                  : activeSource === 'manual'
+                    ? `${manualMin.toFixed(2)} / ${manualMax.toFixed(2)} m (rel.)`
+                    : '0.0 / 0.0 m (rel.)';
             const diagDelta =
               isSat && dem
                 ? `${dem.reliefM.toFixed(2)} m`
-                : activeSource === 'manual'
-                  ? `${manualDelta.toFixed(2)} m`
-                  : '0.00 m';
+                : isFieldMode && fieldStats
+                  ? `${fieldStats.deltaM.toFixed(2)} m`
+                  : activeSource === 'manual'
+                    ? `${manualDelta.toFixed(2)} m`
+                    : '0.00 m';
             const diagSlopePct =
               isSat && dem
                 ? `${dem.estimatedSlopePct.toFixed(1)}% (${dem.estimatedSlopeDeg.toFixed(1)}°)`
-                : activeSource === 'manual'
-                  ? `${manualSlopePct.toFixed(1)}% (${slopeConfig.slopeDeg}°)`
-                  : '0.0% (0°)';
+                : isFieldMode && fieldStats
+                  ? `${fieldStats.avgSlopePct.toFixed(1)}% (${fieldStats.avgSlopeDeg.toFixed(1)}°)`
+                  : activeSource === 'manual'
+                    ? `${manualSlopePct.toFixed(1)}% (${slopeConfig.slopeDeg}°)`
+                    : '0.0% (0°)';
             const diagSource =
               isSat && dem
                 ? `${dem.sourceName ?? 'DEM Satelital'} · ${dem.resolutionLabel ?? '~30 m'}`
-                : activeSource === 'manual'
-                  ? `Pendiente Manual · ${slopeConfig.roofMode === 'level' ? 'Techo nivelado' : 'Paralelo'}`
-                  : 'Terreno Plano 0% · 0% (Plano)';
+                : isFieldMode
+                  ? `Calibración de Campo IDW (p=2 · ${fieldStats?.controlPointCount ?? vertices.length} pts)`
+                  : activeSource === 'manual'
+                    ? `Pendiente Manual · ${slopeConfig.roofMode === 'level' ? 'Techo nivelado' : 'Paralelo'}`
+                    : 'Terreno Plano 0% · 0% (Plano)';
             const diagAttribution =
               isSat && dem
                 ? dem.attribution ?? 'Datos de elevación satelital'
-                : activeSource === 'manual'
-                  ? 'Plano paramétrico local (escala vertical 1:1)'
-                  : 'Modelo plano local (0%)';
+                : isFieldMode
+                  ? 'Cotas relativas medidas en campo (interpolación IDW 1:1)'
+                  : activeSource === 'manual'
+                    ? 'Plano paramétrico local (escala vertical 1:1)'
+                    : 'Modelo plano local (0%)';
+
+            const vertexElevMap = slopeConfig.fieldCalibration?.vertexElevationsM ?? {};
+            const internalPts = slopeConfig.fieldCalibration?.internalPoints ?? [];
 
             return (
-              <div className="w-[325px] max-w-[92vw] select-none rounded-2xl border border-slate-200 bg-white/97 p-3.5 text-xs shadow-xl backdrop-blur-sm sm:w-[355px]">
+              <div className="max-h-[74vh] w-[345px] max-w-[92vw] overflow-y-auto select-none rounded-2xl border border-slate-200 bg-white/97 p-3.5 text-xs shadow-xl backdrop-blur-sm sm:w-[385px]">
                 {/* Encabezado */}
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -1693,14 +1748,14 @@ export function TrellisScene3D({
                   </div>
                 </div>
 
-                {/* Selector rápido de motor */}
+                {/* Fuentes rápidas automáticas */}
                 <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-bold">
                   {(
                     [
                       { id: 'flat', label: 'Plano 0%' },
-                      { id: 'aws-terrarium', label: 'AWS 30m (Gratis)' },
+                      { id: 'aws-terrarium', label: 'AWS 30m' },
                       { id: 'maptiler-rgb', label: 'MapTiler RGB' },
-                      { id: 'manual', label: 'Manual' },
+                      { id: 'manual', label: 'Manual / Campo' },
                     ] as const
                   ).map((opt) => {
                     const isActive =
@@ -1735,58 +1790,325 @@ export function TrellisScene3D({
                   })}
                 </div>
 
-                {/* Controles Manuales inline */}
+                {/* Sección compacta: Alta precisión bajo demanda (OpenTopography + USGS 3DEP 1m) */}
+                <div className="mt-2 space-y-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/45 p-2">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-extrabold tracking-wide text-indigo-950 uppercase">
+                    <span>Alta precisión bajo demanda</span>
+                    <span
+                      className={`font-mono-tabular rounded-full px-1.5 py-0.2 text-[9.5px] ${
+                        openTopoQuota.isNearLimit
+                          ? 'bg-amber-200 text-amber-950'
+                          : 'bg-white text-indigo-900 ring-1 ring-indigo-200'
+                      }`}
+                    >
+                      Cuota hoy: {openTopoQuota.used} / {openTopoQuota.limit}
+                    </span>
+                  </div>
+
+                  {/* OpenTopography DEM (COP30 / USGS10m) — NUNCA automático */}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <select
+                      aria-label="Dataset OpenTopography DEM"
+                      value={openTopoDataset}
+                      onChange={(e) =>
+                        onChangeSlopeConfig({
+                          openTopoDataset: e.target.value as OpenTopoDatasetType,
+                        })
+                      }
+                      className="rounded-md border border-indigo-200 bg-white px-1.5 py-1 text-[10.5px] font-bold text-slate-800"
+                    >
+                      <option value="COP30">COP30 (30m Global)</option>
+                      <option value="USGS10m" disabled={!inUs}>
+                        USGS10m {inUs ? '(10m EE. UU.)' : '(Solo EE. UU.)'}
+                      </option>
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={demLoading || openTopoQuota.isBlocked}
+                      onClick={() => {
+                        if (openTopoStatus === 'missing') {
+                          onOpenApiKeys();
+                          return;
+                        }
+                        onFetchOpenTopoDem(openTopoDataset);
+                      }}
+                      className={`flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-bold transition disabled:opacity-50 ${
+                        activeSource === 'opentopo-dem'
+                          ? 'bg-indigo-700 text-white'
+                          : 'bg-white text-indigo-950 ring-1 ring-indigo-300 hover:bg-indigo-100'
+                      }`}
+                    >
+                      <Download className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {openTopoStatus === 'missing'
+                          ? 'OpenTopo (API Key $0)'
+                          : 'Consultar DEM oficial (OpenTopography)'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* USGS 3DEP 1m (solo habilitado en EE. UU., $0 sin API key) */}
+                  <button
+                    type="button"
+                    disabled={demLoading || !inUs}
+                    onClick={onFetchUsgs3depDem}
+                    className={`flex w-full items-center justify-between rounded-md px-2.5 py-1 text-[10.5px] font-bold transition ${
+                      !inUs
+                        ? 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400'
+                        : activeSource === 'usgs-3dep'
+                          ? 'bg-indigo-700 text-white'
+                          : 'border border-indigo-200 bg-white text-indigo-950 hover:bg-indigo-100'
+                    }`}
+                  >
+                    <span>USGS 3DEP 1m (LiDAR · Gratis)</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[9px] ${
+                        inUs
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : 'bg-slate-200 text-slate-500'
+                      }`}
+                    >
+                      {inUs ? 'EE. UU. ✓' : 'Solo EE. UU.'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Controles Manual / Calibración de Campo (2 sub-modos claros) */}
                 {activeSource === 'manual' && (
                   <div className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
-                    <div>
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-slate-700">Inclinación</span>
-                        <span className="font-mono-tabular font-bold text-emerald-900">
-                          {slopeConfig.slopeDeg}° ({manualSlopePct.toFixed(0)}%)
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        aria-label="Inclinación manual 3D"
-                        min={0}
-                        max={35}
-                        step={1}
-                        value={slopeConfig.slopeDeg}
-                        onChange={(e) =>
+                    <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-0.5 text-[10.5px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() =>
                           onChangeSlopeConfig({
                             sourceId: 'manual',
                             mode: 'manual',
-                            slopeDeg: Number(e.target.value),
+                            manualSubMode: 'global',
                           })
                         }
-                        className="mt-1 h-1.5 w-full cursor-pointer accent-emerald-700"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-slate-700">Dirección caída agua</span>
-                        <span className="font-mono-tabular font-bold text-sky-800">
-                          {slopeConfig.fallAzimuthDeg}°{' '}
-                          {formatCardinalFromAzimuth(slopeConfig.fallAzimuthDeg)}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        aria-label="Dirección caída agua 3D"
-                        min={0}
-                        max={360}
-                        step={5}
-                        value={slopeConfig.fallAzimuthDeg}
-                        onChange={(e) =>
+                        className={`rounded-md py-1 transition ${
+                          !isFieldMode
+                            ? 'bg-white text-emerald-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Pendiente global
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
                           onChangeSlopeConfig({
                             sourceId: 'manual',
                             mode: 'manual',
-                            fallAzimuthDeg: Number(e.target.value),
+                            manualSubMode: 'field',
                           })
                         }
-                        className="mt-1 h-1.5 w-full cursor-pointer accent-sky-600"
-                      />
+                        className={`rounded-md py-1 transition ${
+                          isFieldMode
+                            ? 'bg-emerald-700 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Calibración de campo
+                      </button>
                     </div>
+
+                    {!isFieldMode ? (
+                      <>
+                        <div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-semibold text-slate-700">Inclinación</span>
+                            <span className="font-mono-tabular font-bold text-emerald-900">
+                              {slopeConfig.slopeDeg}° ({manualSlopePct.toFixed(0)}%)
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="Inclinación manual 3D"
+                            min={0}
+                            max={35}
+                            step={1}
+                            value={slopeConfig.slopeDeg}
+                            onChange={(e) =>
+                              onChangeSlopeConfig({
+                                sourceId: 'manual',
+                                mode: 'manual',
+                                manualSubMode: 'global',
+                                slopeDeg: Number(e.target.value),
+                              })
+                            }
+                            className="mt-1 h-1.5 w-full cursor-pointer accent-emerald-700"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-semibold text-slate-700">Dirección caída agua</span>
+                            <span className="font-mono-tabular font-bold text-sky-800">
+                              {slopeConfig.fallAzimuthDeg}°{' '}
+                              {formatCardinalFromAzimuth(slopeConfig.fallAzimuthDeg)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="Dirección caída agua 3D"
+                            min={0}
+                            max={360}
+                            step={5}
+                            value={slopeConfig.fallAzimuthDeg}
+                            onChange={(e) =>
+                              onChangeSlopeConfig({
+                                sourceId: 'manual',
+                                mode: 'manual',
+                                manualSubMode: 'global',
+                                fallAzimuthDeg: Number(e.target.value),
+                              })
+                            }
+                            className="mt-1 h-1.5 w-full cursor-pointer accent-sky-600"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      /* Sub-modo: Calibración de Campo (Vértices / Nivel IDW p=2) */
+                      <div className="space-y-2">
+                        <p className="text-[10px] leading-snug text-slate-600">
+                          Ingresa cotas relativas medidas con manguera de niveles / nivel óptico (P1
+                          = 0.00 m referencia). Interpolación IDW (p=2).
+                        </p>
+
+                        <div className="max-h-32 space-y-1 overflow-y-auto pr-0.5">
+                          {vertices.map((v, idx) => {
+                            const isRef = idx === 0;
+                            const val = isRef ? 0 : (vertexElevMap[v.id] ?? 0);
+                            return (
+                              <div
+                                key={`fc-v-${v.id}`}
+                                className="flex items-center justify-between gap-2 rounded-md bg-white px-2 py-1 ring-1 ring-slate-200/80"
+                              >
+                                <span className="font-mono-tabular text-[10.5px] font-bold text-slate-800">
+                                  {v.id}{' '}
+                                  <span className="font-normal text-slate-400">
+                                    {isRef ? '(Ref.)' : v.shortLabel}
+                                  </span>
+                                </span>
+                                {isRef ? (
+                                  <span className="font-mono-tabular rounded bg-emerald-50 px-2 py-0.5 text-[10.5px] font-bold text-emerald-900">
+                                    0.00 m
+                                  </span>
+                                ) : (
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step="0.05"
+                                      min="-20"
+                                      max="20"
+                                      aria-label={`Altura relativa vértice ${v.id} en metros`}
+                                      value={val}
+                                      onChange={(e) => {
+                                        const num = Number(e.target.value);
+                                        if (Number.isFinite(num)) {
+                                          onUpdateFieldVertexElevation(v.id, num);
+                                        }
+                                      }}
+                                      className="font-mono-tabular w-18 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-right text-[11px] font-bold text-slate-900 focus:border-emerald-600 focus:outline-none"
+                                    />
+                                    <span className="text-[10px] text-slate-400">m</span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Puntos de nivel internos opcionales */}
+                        <div className="border-t border-slate-200/80 pt-1.5">
+                          <div className="mb-1 flex items-center justify-between">
+                            <span className="text-[10px] font-bold text-slate-600">
+                              Puntos internos ({internalPts.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={onAddFieldInternalPoint}
+                              className="inline-flex items-center gap-1 rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-800"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                              <span>Agregar punto interno</span>
+                            </button>
+                          </div>
+
+                          {internalPts.length > 0 && (
+                            <div className="max-h-24 space-y-1 overflow-y-auto pr-0.5">
+                              {internalPts.map((ip) => (
+                                <div
+                                  key={ip.id}
+                                  className="flex items-center gap-1 rounded-md bg-white px-1.5 py-1 text-[10px] ring-1 ring-slate-200/80"
+                                >
+                                  <span className="font-mono-tabular font-bold text-teal-800">
+                                    {ip.id}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    aria-label={`X punto ${ip.id}`}
+                                    value={Number(ip.pos.x.toFixed(1))}
+                                    onChange={(e) => {
+                                      const x = Number(e.target.value);
+                                      if (Number.isFinite(x)) {
+                                        onUpdateFieldInternalPoint(ip.id, {
+                                          pos: { x, y: ip.pos.y },
+                                        });
+                                      }
+                                    }}
+                                    className="font-mono-tabular w-11 rounded border border-slate-200 px-1 py-0.5 text-right"
+                                    title="Avance X (m)"
+                                  />
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    aria-label={`Y punto ${ip.id}`}
+                                    value={Number(ip.pos.y.toFixed(1))}
+                                    onChange={(e) => {
+                                      const y = Number(e.target.value);
+                                      if (Number.isFinite(y)) {
+                                        onUpdateFieldInternalPoint(ip.id, {
+                                          pos: { x: ip.pos.x, y },
+                                        });
+                                      }
+                                    }}
+                                    className="font-mono-tabular w-11 rounded border border-slate-200 px-1 py-0.5 text-right"
+                                    title="Entrada Y (m)"
+                                  />
+                                  <input
+                                    type="number"
+                                    step="0.05"
+                                    aria-label={`Cota Z punto ${ip.id}`}
+                                    value={ip.elevationM}
+                                    onChange={(e) => {
+                                      const z = Number(e.target.value);
+                                      if (Number.isFinite(z)) {
+                                        onUpdateFieldInternalPoint(ip.id, { elevationM: z });
+                                      }
+                                    }}
+                                    className="font-mono-tabular w-14 rounded border border-emerald-300 bg-emerald-50/40 px-1 py-0.5 text-right font-bold text-emerald-950"
+                                    title="Altura relativa Z (m)"
+                                  />
+                                  <span className="text-slate-400">m</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onRemoveFieldInternalPoint(ip.id)}
+                                    aria-label={`Eliminar punto ${ip.id}`}
+                                    className="ml-auto rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-2 gap-1 pt-0.5 text-[10.5px] font-bold">
                       <button
                         type="button"
@@ -1836,7 +2158,7 @@ export function TrellisScene3D({
                       />
                     </div>
 
-                    {smallPlot && (
+                    {smallPlot && activeSource !== 'usgs-3dep' && (
                       <div className="flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10.5px] leading-snug text-amber-950">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
                         <span>{SMALL_PLOT_DEM_WARNING}</span>
@@ -1852,9 +2174,20 @@ export function TrellisScene3D({
                 )}
 
                 {demError && (
-                  <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-red-800">
-                    {demError}
-                  </p>
+                  <div className="mt-2 space-y-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[10.5px] font-semibold text-red-800">
+                    <p>{demError}</p>
+                    {demDownloadFallbackUrl && (
+                      <a
+                        href={demDownloadFallbackUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-1 text-[10px] font-bold text-white hover:bg-slate-800"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>Descargar .tif en nueva pestaña</span>
+                      </a>
+                    )}
+                  </div>
                 )}
 
                 {/* Caja de diagnóstico técnico en vivo */}
@@ -1895,14 +2228,27 @@ export function TrellisScene3D({
               (() => {
                 const activeSource = resolveElevationSourceId(slopeConfig);
                 const isSat = isSatelliteElevationSource(activeSource);
+                const isField = isFieldCalibrationActive(slopeConfig);
                 const eff = getEffectiveSlopeStats(slopeConfig);
                 const label = demLoading
                   ? 'Cargando relieve DEM...'
                   : activeSource === 'flat'
                     ? 'Relieve: Plano 0%'
-                    : isSat && slopeConfig.demGrid
-                      ? `Relieve DEM (${slopeConfig.demGrid.sourceId === 'maptiler-rgb' ? 'MapTiler' : slopeConfig.demGrid.sourceId === 'open-meteo' ? 'Respaldo 90m' : 'AWS 30m'} · ${Math.round(slopeConfig.demGrid.refElevationMsnm)} msnm · ${slopeConfig.demGrid.estimatedSlopePct.toFixed(1)}%)`
-                      : `Relieve Manual ${eff.slopeDeg}° (${slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'})`;
+                    : isField && slopeConfig.fieldStats
+                      ? `Relieve Campo IDW (Δ ${slopeConfig.fieldStats.deltaM.toFixed(2)} m · ${slopeConfig.fieldStats.avgSlopePct.toFixed(1)}%)`
+                      : isSat && slopeConfig.demGrid
+                        ? `Relieve DEM (${
+                            slopeConfig.demGrid.sourceId === 'maptiler-rgb'
+                              ? 'MapTiler'
+                              : slopeConfig.demGrid.sourceId === 'opentopo-dem'
+                                ? 'OpenTopo'
+                                : slopeConfig.demGrid.sourceId === 'usgs-3dep'
+                                  ? 'USGS 3DEP 1m'
+                                  : slopeConfig.demGrid.sourceId === 'open-meteo'
+                                    ? 'Respaldo 90m'
+                                    : 'AWS 30m'
+                          } · ${Math.round(slopeConfig.demGrid.refElevationMsnm)} msnm · ${slopeConfig.demGrid.estimatedSlopePct.toFixed(1)}%)`
+                        : `Relieve Manual ${eff.slopeDeg}° (${slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'})`;
 
                 return (
                   <button

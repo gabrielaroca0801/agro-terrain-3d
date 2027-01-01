@@ -6,6 +6,7 @@ export * from './terrain';
 export * from './elevationDem';
 export * from './elevation';
 export * from './imagery/layers';
+export * from './imagery/coordClipboardParser';
 export * from './radar/backgroundRadar';
 export * from './satelliteTiles';
 export * from './turfEngine';

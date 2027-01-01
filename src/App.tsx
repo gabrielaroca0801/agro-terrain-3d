@@ -18,17 +18,22 @@ import {
   DEFAULT_SATELLITE_ALIGNMENT,
   DEFAULT_SLOPE_CONFIG,
   DEFAULT_SOLAR_CONFIG,
+  EMPTY_FIELD_CALIBRATION,
+  OpenTopoFetchError,
   SOTARA_DEFAULT_VERTICES,
   SOTARA_PLOT_METADATA,
   adjustEdgeLength,
   assessRowErosionRisk,
+  buildFieldControlPoints,
   buildRadarZoneKey,
   computeBoundingBox,
+  computeFieldCalibrationStats,
   computePolygonMetrics,
   computeSolarPosition,
   createLocalFrame,
   fetchDemGridForPlot,
   gpsToLocal,
+  isOnDemandElevationSource,
   isSatelliteElevationSource,
   isSmallPlotForDem,
   localToGps,
@@ -38,11 +43,13 @@ import {
   resmoothDemGrid,
   scanCoverageRadar,
   type ElevationSourceId,
+  type FieldLevelPoint,
   type GeoBbox,
   type GpsCoord,
   type GpsVertexSeed,
   type LocalFrame,
   type ObstacleKind,
+  type OpenTopoDatasetType,
   type PlotVertex,
   type Point2D,
   type RadarScanReport,
@@ -204,8 +211,10 @@ export function App() {
   const [slopeConfig, setSlopeConfig] = useState<TerrainSlopeConfig>(DEFAULT_SLOPE_CONFIG);
   const [demLoading, setDemLoading] = useState(false);
   const [demError, setDemError] = useState<string | null>(null);
+  const [demDownloadFallbackUrl, setDemDownloadFallbackUrl] = useState<string | null>(null);
   const [isApiKeysOpen, setIsApiKeysOpen] = useState(false);
   const [apiKeyVersion, setApiKeyVersion] = useState(0);
+  const [openTopoQuotaVersion, setOpenTopoQuotaVersion] = useState(0);
   const demAbortRef = useRef<AbortController | null>(null);
   const lastFetchedDemKeyRef = useRef<string | null>(null);
   const demSmoothingRef = useRef<number>(slopeConfig.demSmoothing ?? 0);
@@ -374,6 +383,23 @@ export function App() {
     [effectiveLocalPoints, frame, vertexSeeds],
   );
 
+  // Sincronizar los puntos de control IDW (Calibración Real de Campo) con el polígono vigente
+  const resolvedSlopeConfig = useMemo<TerrainSlopeConfig>(() => {
+    const fieldCal = slopeConfig.fieldCalibration ?? EMPTY_FIELD_CALIBRATION;
+    const controlPoints = buildFieldControlPoints(
+      effectiveLocalPoints,
+      vertexSeeds.map((v) => v.id),
+      fieldCal,
+    );
+    const fieldStats = computeFieldCalibrationStats(controlPoints, frame);
+    return {
+      ...slopeConfig,
+      fieldCalibration: fieldCal,
+      fieldControlPoints: controlPoints,
+      fieldStats,
+    };
+  }, [effectiveLocalPoints, frame, slopeConfig, vertexSeeds]);
+
   // Cálculos pesados delegados al Web Worker (soporta >10.000 plantas sin congelar sliders)
   const { plantingLayout, structure, solarExposure, isComputing, lastComputeMs } =
     useAgroComputeWorker({
@@ -384,13 +410,13 @@ export function App() {
       plantOverrides,
       structureConfig,
       obstacles,
-      slopeConfig,
+      slopeConfig: resolvedSlopeConfig,
       season: solarConfig.season,
     });
 
   const erosion = useMemo(
-    () => assessRowErosionRisk(plantingLayout.resolved.rowAngleDeg, frame, slopeConfig),
-    [frame, plantingLayout.resolved.rowAngleDeg, slopeConfig],
+    () => assessRowErosionRisk(plantingLayout.resolved.rowAngleDeg, frame, resolvedSlopeConfig),
+    [frame, plantingLayout.resolved.rowAngleDeg, resolvedSlopeConfig],
   );
 
   const solarPos = useMemo(
@@ -431,6 +457,24 @@ export function App() {
       handleUpdateVertexLocal(idx, localPos);
     },
     [frame, handleUpdateVertexLocal],
+  );
+
+  const handleAppendVertexGps = useCallback(
+    (nextGps: GpsCoord) => {
+      const localPos = gpsToLocal(nextGps, frame);
+      const nextNum = vertexSeeds.length + 1;
+      const newSeed: GpsVertexSeed = {
+        id: `P${nextNum}`,
+        shortLabel: `Vértice ${nextNum}`,
+        photoRef: `P${nextNum}`,
+        cardinalHint: `P${nextNum}`,
+        gps: { ...nextGps },
+      };
+      setIsSotaraExample(false);
+      setVertexSeeds((prev) => [...prev, newSeed]);
+      setBaseLocalPoints((prev) => [...prev, localPos]);
+    },
+    [frame, vertexSeeds.length],
   );
 
   const handleEditEdgeLength = useCallback(
@@ -555,28 +599,37 @@ export function App() {
   );
 
   const runElevationFetch = useCallback(
-    async (sourceId: ElevationSourceId, smoothing: number) => {
+    async (
+      sourceId: ElevationSourceId,
+      smoothing: number,
+      openTopoDataset?: OpenTopoDatasetType,
+    ) => {
       demAbortRef.current?.abort();
       const controller = new AbortController();
       demAbortRef.current = controller;
-      const requestKey = `${sourceId}|${polygonGpsSignature}`;
+      const requestKey = `${sourceId}:${openTopoDataset ?? ''}|${polygonGpsSignature}`;
       lastFetchedDemKeyRef.current = requestKey;
 
       setDemLoading(true);
       setDemError(null);
+      setDemDownloadFallbackUrl(null);
       try {
         const grid = await fetchDemGridForPlot(
           sourceId,
           effectiveLocalPoints,
           metrics.centroid,
           frame,
-          { signal: controller.signal, smoothing },
+          { signal: controller.signal, smoothing, openTopoDataset },
         );
         if (controller.signal.aborted) return;
+        if (sourceId === 'opentopo-dem') {
+          setOpenTopoQuotaVersion((v) => v + 1);
+        }
         setSlopeConfig((prev) => ({
           ...prev,
           mode: 'dem',
           sourceId,
+          openTopoDataset: openTopoDataset ?? prev.openTopoDataset,
           demSmoothing: smoothing,
           demGrid: grid,
         }));
@@ -584,6 +637,9 @@ export function App() {
         if (err instanceof Error && err.name === 'AbortError') return;
         if (lastFetchedDemKeyRef.current === requestKey) {
           lastFetchedDemKeyRef.current = null;
+        }
+        if (err instanceof OpenTopoFetchError && err.downloadUrl) {
+          setDemDownloadFallbackUrl(err.downloadUrl);
         }
         setDemError(
           err instanceof Error
@@ -599,9 +655,99 @@ export function App() {
     [effectiveLocalPoints, frame, metrics.centroid, polygonGpsSignature],
   );
 
+  const handleFetchOpenTopoDem = useCallback(
+    (dataset: OpenTopoDatasetType) => {
+      void runElevationFetch('opentopo-dem', demSmoothingRef.current, dataset);
+    },
+    [runElevationFetch],
+  );
+
+  const handleFetchUsgs3depDem = useCallback(() => {
+    void runElevationFetch('usgs-3dep', demSmoothingRef.current);
+  }, [runElevationFetch]);
+
+  // Handlers de Calibración Real de Campo (IDW p=2 por vértices y puntos internos)
+  const handleUpdateFieldVertexElevation = useCallback((vertexId: string, elevationM: number) => {
+    setSlopeConfig((prev) => {
+      const current = prev.fieldCalibration ?? EMPTY_FIELD_CALIBRATION;
+      return {
+        ...prev,
+        sourceId: 'manual',
+        mode: 'manual',
+        manualSubMode: 'field',
+        fieldCalibration: {
+          ...current,
+          vertexElevationsM: {
+            ...current.vertexElevationsM,
+            [vertexId]: Number(elevationM.toFixed(2)),
+          },
+        },
+      };
+    });
+  }, []);
+
+  const handleAddFieldInternalPoint = useCallback(() => {
+    setSlopeConfig((prev) => {
+      const current = prev.fieldCalibration ?? EMPTY_FIELD_CALIBRATION;
+      const seq = current.internalPoints.length + 1;
+      const offset = ((seq - 1) % 3) * 1.2;
+      const nextPt: FieldLevelPoint = {
+        id: `N${seq}`,
+        label: `Nivel interno ${seq}`,
+        pos: {
+          x: Number((metrics.centroid.x + offset).toFixed(2)),
+          y: Number((metrics.centroid.y + offset * 0.5).toFixed(2)),
+        },
+        elevationM: 0,
+      };
+      return {
+        ...prev,
+        sourceId: 'manual',
+        mode: 'manual',
+        manualSubMode: 'field',
+        fieldCalibration: {
+          ...current,
+          internalPoints: [...current.internalPoints, nextPt],
+        },
+      };
+    });
+  }, [metrics.centroid.x, metrics.centroid.y]);
+
+  const handleUpdateFieldInternalPoint = useCallback(
+    (id: string, patch: Partial<FieldLevelPoint>) => {
+      setSlopeConfig((prev) => {
+        const current = prev.fieldCalibration ?? EMPTY_FIELD_CALIBRATION;
+        return {
+          ...prev,
+          fieldCalibration: {
+            ...current,
+            internalPoints: current.internalPoints.map((ip) =>
+              ip.id === id ? { ...ip, ...patch } : ip,
+            ),
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleRemoveFieldInternalPoint = useCallback((id: string) => {
+    setSlopeConfig((prev) => {
+      const current = prev.fieldCalibration ?? EMPTY_FIELD_CALIBRATION;
+      return {
+        ...prev,
+        fieldCalibration: {
+          ...current,
+          internalPoints: current.internalPoints.filter((ip) => ip.id !== id),
+        },
+      };
+    });
+  }, []);
+
   const handleSelectElevationSource = useCallback(
     (sourceId: ElevationSourceId) => {
       setDemError(null);
+      setDemDownloadFallbackUrl(null);
       if (sourceId === 'flat') {
         demAbortRef.current?.abort();
         setDemLoading(false);
@@ -627,7 +773,7 @@ export function App() {
 
       // Fuente satelital (AWS Terrarium / MapTiler RGB / Open-Meteo):
       // Evita re-descargar si el polígono y la fuente ya están cargados en memoria
-      const targetKey = `${sourceId}|${polygonGpsSignature}`;
+      const targetKey = `${sourceId}:|${polygonGpsSignature}`;
       if (
         lastFetchedDemKeyRef.current === targetKey &&
         slopeConfig.demGrid &&
@@ -668,13 +814,19 @@ export function App() {
     [frame, metrics.centroid],
   );
 
-  // Si el usuario mueve un vértice del polígono mientras tiene activo un motor satelital,
-  // re-muestrea suavemente con debounce de 350ms y cancelación AbortController.
-  // Cambiar plantas, postes, sombras o sol JAMÁS dispara descargas.
+  // Si el usuario mueve un vértice del polígono mientras tiene activo un motor satelital automático
+  // (AWS Terrarium o MapTiler RGB), re-muestrea suavemente con debounce de 350ms y AbortController.
+  // NUNCA dispara consultas automáticas para fuentes bajo demanda (OpenTopography / USGS 3DEP)
+  // ni al mover sliders de plantas, postes, sombras o suavizado DEM.
   const activeElevationSource = resolveElevationSourceId(slopeConfig);
   useEffect(() => {
-    if (!isSatelliteElevationSource(activeElevationSource)) return;
-    const expectedKey = `${activeElevationSource}|${polygonGpsSignature}`;
+    if (
+      !isSatelliteElevationSource(activeElevationSource) ||
+      isOnDemandElevationSource(activeElevationSource)
+    ) {
+      return;
+    }
+    const expectedKey = `${activeElevationSource}:|${polygonGpsSignature}`;
     if (lastFetchedDemKeyRef.current === expectedKey) return;
 
     const timer = window.setTimeout(() => {
@@ -900,6 +1052,7 @@ export function App() {
     lastFetchedDemKeyRef.current = null;
     setDemLoading(false);
     setDemError(null);
+    setDemDownloadFallbackUrl(null);
     setObstacles([]);
     setPlacingObstacleKind(null);
     setSolarConfig(DEFAULT_SOLAR_CONFIG);
@@ -1296,7 +1449,7 @@ export function App() {
             selectedPostId={selectedPostId}
             onSelectPost={handleSelectPost}
             onChangeStructureConfig={handleChangeStructureConfig}
-            slopeConfig={slopeConfig}
+            slopeConfig={resolvedSlopeConfig}
             onChangeSlopeConfig={handleChangeSlopeConfig}
             onSelectElevationSource={handleSelectElevationSource}
             onChangeDemSmoothing={handleChangeDemSmoothing}
@@ -1365,6 +1518,7 @@ export function App() {
                 <div className="relative min-h-0 flex-1">
                   {mode2D === 'satellite' ? (
                     <SatelliteMap2D
+                      plotName={plotName}
                       vertices={vertices}
                       metrics={metrics}
                       frame={frame}
@@ -1378,6 +1532,7 @@ export function App() {
                       onOpenApiKeys={() => setIsApiKeysOpen(true)}
                       apiKeyVersion={apiKeyVersion}
                       onEditVertexGps={handleUpdateVertexGps}
+                      onAppendVertexGps={handleAppendVertexGps}
                       showPlants={showPlants}
                       showCanopies={showCanopies}
                       showStructure={showStructure}
@@ -1401,7 +1556,7 @@ export function App() {
                       structure={structure}
                       selectedPostId={selectedPostId}
                       onSelectPost={handleSelectPost}
-                      slopeConfig={slopeConfig}
+                      slopeConfig={resolvedSlopeConfig}
                       obstacles={obstacles}
                       placingObstacleKind={placingObstacleKind}
                       onPlaceObstacleAt={handlePlaceObstacleAt}
@@ -1427,14 +1582,22 @@ export function App() {
                   frame={frame}
                   plantingLayout={plantingLayout}
                   structure={structure}
-                  slopeConfig={slopeConfig}
+                  slopeConfig={resolvedSlopeConfig}
                   onSelectElevationSource={handleSelectElevationSource}
                   onChangeSlopeConfig={handleChangeSlopeConfig}
                   onChangeDemSmoothing={handleChangeDemSmoothing}
+                  onFetchOpenTopoDem={handleFetchOpenTopoDem}
+                  onFetchUsgs3depDem={handleFetchUsgs3depDem}
+                  onUpdateFieldVertexElevation={handleUpdateFieldVertexElevation}
+                  onAddFieldInternalPoint={handleAddFieldInternalPoint}
+                  onUpdateFieldInternalPoint={handleUpdateFieldInternalPoint}
+                  onRemoveFieldInternalPoint={handleRemoveFieldInternalPoint}
                   onOpenApiKeys={() => setIsApiKeysOpen(true)}
                   demLoading={demLoading}
                   demError={demError}
+                  demDownloadFallbackUrl={demDownloadFallbackUrl}
                   apiKeyVersion={apiKeyVersion}
+                  openTopoQuotaVersion={openTopoQuotaVersion}
                   obstacles={obstacles}
                   solarConfig={solarConfig}
                   solarPos={solarPos}

@@ -1,4 +1,8 @@
 import { sampleDemRelativeElevation } from './elevationDem';
+import {
+  EMPTY_FIELD_CALIBRATION,
+  interpolateIdwElevation,
+} from './elevation/fieldCalibrationProvider';
 import type { ElevationSourceId } from './elevation/types';
 import type {
   LocalFrame,
@@ -18,12 +22,25 @@ const RAD_TO_DEG = 180 / Math.PI;
 export const DEFAULT_SLOPE_CONFIG: TerrainSlopeConfig = {
   mode: 'manual',
   sourceId: 'flat',
+  manualSubMode: 'global',
+  fieldCalibration: EMPTY_FIELD_CALIBRATION,
+  fieldControlPoints: [],
+  openTopoDataset: 'COP30',
   demSmoothing: 0,
   slopeDeg: 0,
   fallAzimuthDeg: 180, // Caída hacia el Sur por defecto
   roofMode: 'parallel',
   demGrid: null,
 };
+
+export function isFieldCalibrationActive(slope: TerrainSlopeConfig): boolean {
+  return (
+    resolveElevationSourceId(slope) === 'manual' &&
+    slope.manualSubMode === 'field' &&
+    Array.isArray(slope.fieldControlPoints) &&
+    slope.fieldControlPoints.length > 0
+  );
+}
 
 /**
  * Resuelve el motor topográfico activo garantizando compatibilidad retroactiva
@@ -44,6 +61,10 @@ export function resolveElevationSourceId(slope: TerrainSlopeConfig): ElevationSo
 
 export function isSatelliteElevationSource(sourceId: ElevationSourceId): boolean {
   return sourceId !== 'flat' && sourceId !== 'manual';
+}
+
+export function isOnDemandElevationSource(sourceId: ElevationSourceId): boolean {
+  return sourceId === 'opentopo-dem' || sourceId === 'usgs-3dep';
 }
 
 export const DEFAULT_SOLAR_CONFIG: SolarConfig = {
@@ -110,6 +131,13 @@ export function getEffectiveSlopeStats(slope: TerrainSlopeConfig): {
       isDemActive: false,
     };
   }
+  if (isFieldCalibrationActive(slope) && slope.fieldStats) {
+    return {
+      slopeDeg: slope.fieldStats.avgSlopeDeg,
+      fallAzimuthDeg: slope.fieldStats.fallAzimuthDeg,
+      isDemActive: false,
+    };
+  }
   if ((src !== 'manual' || slope.mode === 'dem') && slope.demGrid) {
     return {
       slopeDeg: slope.demGrid.estimatedSlopeDeg,
@@ -127,8 +155,9 @@ export function getEffectiveSlopeStats(slope: TerrainSlopeConfig): {
 /**
  * Elevación del terreno en metros (Y arriba en 3D, escala estricta 1:1) respecto a `refPoint` (centroide).
  * - 'flat': siempre 0 m.
- * - Fuentes DEM ('aws-terrarium', 'maptiler-rgb', 'open-meteo', ...): interpolación bilineal 1:1 sobre demGrid.
- * - 'manual': plano inclinado exacto según slopeDeg y fallAzimuthDeg.
+ * - 'manual' + 'field': interpolación IDW (p = 2) sobre cotas medidas en campo (P1..Pn + puntos internos).
+ * - Fuentes DEM ('aws-terrarium', 'maptiler-rgb', 'opentopo-dem', 'usgs-3dep', 'open-meteo'): interpolación bilineal 1:1.
+ * - 'manual' + 'global': plano inclinado exacto según slopeDeg y fallAzimuthDeg.
  */
 export function getTerrainElevation(
   point: Point2D,
@@ -138,6 +167,9 @@ export function getTerrainElevation(
 ): number {
   const src = resolveElevationSourceId(slope);
   if (src === 'flat') return 0;
+  if (isFieldCalibrationActive(slope)) {
+    return interpolateIdwElevation(point, slope.fieldControlPoints!, 2);
+  }
   if (src !== 'manual') {
     return slope.demGrid ? sampleDemRelativeElevation(point, slope.demGrid) : 0;
   }
@@ -148,7 +180,7 @@ export function getTerrainElevation(
 }
 
 /**
- * Elevación máxima del terreno entre todos los vértices del polígono (referencia para techo nivelado).
+ * Elevación máxima del terreno entre todos los vértices del polígono (y puntos de control IDW).
  */
 export function getMaxTerrainElevation(
   polygon: Point2D[],
@@ -158,6 +190,17 @@ export function getMaxTerrainElevation(
 ): number {
   const src = resolveElevationSourceId(slope);
   if (src === 'flat' || polygon.length === 0) return 0;
+  if (isFieldCalibrationActive(slope)) {
+    let maxY = -Infinity;
+    for (const cp of slope.fieldControlPoints!) {
+      if (cp.elevationM > maxY) maxY = cp.elevationM;
+    }
+    for (const pt of polygon) {
+      const y = getTerrainElevation(pt, refPoint, frame, slope);
+      if (y > maxY) maxY = y;
+    }
+    return maxY === -Infinity ? 0 : maxY;
+  }
   const isDem = src !== 'manual' && Boolean(slope.demGrid);
   if (!isDem && slope.slopeDeg <= 0.01) return 0;
   let maxY = -Infinity;
@@ -181,8 +224,9 @@ export function getRoofElevation(
 ): number {
   const src = resolveElevationSourceId(slope);
   if (src === 'flat') return canopyHeightM;
+  const isField = isFieldCalibrationActive(slope);
   const isDem = src !== 'manual' && Boolean(slope.demGrid);
-  if (!isDem && slope.slopeDeg <= 0.01) return canopyHeightM;
+  if (!isField && !isDem && slope.slopeDeg <= 0.01) return canopyHeightM;
   if (slope.roofMode === 'level') {
     return maxGroundY + canopyHeightM;
   }

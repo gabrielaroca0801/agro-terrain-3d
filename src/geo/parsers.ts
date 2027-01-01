@@ -293,7 +293,7 @@ export function serializePolygonToGeoJson(
  */
 export function serializePolygonToKml(
   gpsVertices: GpsCoord[],
-  metadata: { name: string; areaM2: number },
+  metadata: { name: string; areaM2: number; vertexIds?: string[] },
 ): string {
   const closed = gpsVertices.length >= 3 ? [...gpsVertices, gpsVertices[0]] : gpsVertices;
   const coordString = closed
@@ -304,6 +304,21 @@ export function serializePolygonToKml(
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+
+  const vertexPlacemarks = gpsVertices
+    .map((g, idx) => {
+      const vid = (metadata.vertexIds?.[idx] ?? `P${idx + 1}`)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return `    <Placemark>
+      <name>${vid}</name>
+      <Point>
+        <coordinates>${g.lng.toFixed(7)},${g.lat.toFixed(7)},0</coordinates>
+      </Point>
+    </Placemark>`;
+    })
+    .join('\n');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
@@ -330,6 +345,7 @@ export function serializePolygonToKml(
         </outerBoundaryIs>
       </Polygon>
     </Placemark>
+${vertexPlacemarks}
   </Document>
 </kml>`;
 }

@@ -8,6 +8,8 @@ import { awsTerrariumProvider } from './awsTerrariumProvider';
 import { flatElevationProvider } from './flatProvider';
 import { maptilerRgbProvider } from './maptilerRgbProvider';
 import { openMeteoFallbackProvider } from './openMeteoProvider';
+import { openTopoDemProvider } from './openTopoDemProvider';
+import { usgs3depProvider } from './usgs3depProvider';
 import { computeElevationMetrics } from './tileMath';
 import type {
   ElevationProvider,
@@ -19,6 +21,10 @@ import type {
 export * from './types';
 export * from './apiKeys';
 export * from './tileMath';
+export * from './geotiffSampler';
+export * from './fieldCalibrationProvider';
+export * from './openTopoDemProvider';
+export * from './usgs3depProvider';
 export { flatElevationProvider } from './flatProvider';
 export { awsTerrariumProvider, decodeTerrariumRgb } from './awsTerrariumProvider';
 export { maptilerRgbProvider, decodeTerrainRgbV2 } from './maptilerRgbProvider';
@@ -28,6 +34,8 @@ export const ELEVATION_PROVIDERS: Partial<Record<ElevationSourceId, ElevationPro
   flat: flatElevationProvider,
   'aws-terrarium': awsTerrariumProvider,
   'maptiler-rgb': maptilerRgbProvider,
+  'opentopo-dem': openTopoDemProvider,
+  'usgs-3dep': usgs3depProvider,
   'open-meteo': openMeteoFallbackProvider,
 };
 

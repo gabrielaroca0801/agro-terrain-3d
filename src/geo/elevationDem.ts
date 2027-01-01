@@ -1,8 +1,11 @@
 import {
   applyElevationGridSmoothing,
   sampleElevationGrid,
+  sampleOpenTopoDemOnDemand,
+  usgs3depProvider,
   type ElevationSourceId,
   type LatLngPoint,
+  type OpenTopoDatasetType,
 } from './elevation';
 import { computeBoundingBox, polygonArea } from './geometry';
 import { getLocalVectorAzimuthDeg, localToGps } from './projection';
@@ -259,7 +262,11 @@ export async function fetchDemGridForPlot(
   polygon: Point2D[],
   centroid: Point2D,
   frame: LocalFrame,
-  options?: { signal?: AbortSignal; smoothing?: number },
+  options?: {
+    signal?: AbortSignal;
+    smoothing?: number;
+    openTopoDataset?: OpenTopoDatasetType;
+  },
 ): Promise<DemElevationGrid> {
   const bounds = computeBoundingBox(polygon);
   const areaM2 = polygonArea(polygon);
@@ -289,12 +296,20 @@ export async function fetchDemGridForPlot(
 
   // Muestrear primero en crudo (smoothing: 0) para conservar rawElevationsMsnm y permitir
   // ajustar el slider de suavizado al instante sin re-descargar tiles.
-  const rawResult = await sampleElevationGrid(sourceId, points, {
-    signal: options?.signal,
-    smoothing: 0,
-    cols: gridSize,
-    rows: gridSize,
-  });
+  const rawResult =
+    sourceId === 'opentopo-dem'
+      ? await sampleOpenTopoDemOnDemand(points, {
+          dataset: options?.openTopoDataset ?? 'COP30',
+          signal: options?.signal,
+        })
+      : sourceId === 'usgs-3dep'
+        ? await usgs3depProvider.sampleGrid(points, { signal: options?.signal })
+        : await sampleElevationGrid(sourceId, points, {
+            signal: options?.signal,
+            smoothing: 0,
+            cols: gridSize,
+            rows: gridSize,
+          });
 
   const smoothing = Math.max(0, Math.min(100, options?.smoothing ?? 0));
   const finalElevations =
@@ -303,7 +318,9 @@ export async function fetchDemGridForPlot(
       : rawResult.elevations;
 
   const isSatelliteResult =
-    rawResult.sourceId !== 'flat' && rawResult.sourceId !== 'manual';
+    rawResult.sourceId !== 'flat' &&
+    rawResult.sourceId !== 'manual' &&
+    rawResult.sourceId !== 'usgs-3dep';
 
   const warningParts: string[] = [];
   if (rawResult.warning) warningParts.push(rawResult.warning);

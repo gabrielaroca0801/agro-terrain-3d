@@ -6,6 +6,7 @@ import {
   CircleMarker,
   MapContainer,
   Marker,
+  Pane,
   Polygon,
   Polyline,
   TileLayer,
@@ -17,17 +18,32 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Check,
+  ClipboardPaste,
+  Columns2,
+  Copy,
   Crosshair,
+  ExternalLink,
+  Globe,
   Layers,
   Maximize2,
   Move,
+  PlusCircle,
   RotateCcw,
+  Sparkles,
+  Target,
+  X,
 } from 'lucide-react';
 import {
   IMAGERY_LAYERS,
   MAP_2D_LAYER_IDS,
+  SATELLITE_IMAGERY_IDS,
+  buildGoogleEarthWebUrl,
+  buildGoogleMapsHdUrl,
   isImageryLayerAvailable,
   localToGps,
+  parseCoordFromClipboard,
+  serializePolygonToKml,
   shiftGpsByMeters,
   unshiftGpsByMeters,
   type GpsCoord,
@@ -44,6 +60,7 @@ import type { PlantingLayoutResult } from '../layout';
 import type { TrellisStructureSummary } from '../structure';
 
 interface SatelliteMap2DProps {
+  plotName: string;
   vertices: PlotVertex[];
   metrics: PolygonMetrics;
   frame: LocalFrame;
@@ -57,6 +74,7 @@ interface SatelliteMap2DProps {
   onOpenApiKeys: () => void;
   apiKeyVersion: number;
   onEditVertexGps: (idx: number, nextGps: GpsCoord) => void;
+  onAppendVertexGps: (nextGps: GpsCoord) => void;
   showPlants: boolean;
   showCanopies: boolean;
   showStructure: boolean;
@@ -74,6 +92,76 @@ function createVertexDivIcon(id: string, isP4: boolean, isP1: boolean): L.DivIco
     iconAnchor: [14, 14],
     html: `<div style="width:28px;height:28px;border-radius:9999px;background:${bg};color:#ffffff;border:2.5px solid #ffffff;box-shadow:0 2px 6px rgba(15,23,42,0.45);display:flex;align-items:center;justify-content:center;font-family:ui-monospace,monospace;font-size:10px;font-weight:800;cursor:grab;">${id}</div>`,
   });
+}
+
+function createReticleDivIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'agro-reticle-marker',
+    iconSize: [44, 44],
+    iconAnchor: [22, 22],
+    html: `<div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
+      <div class="agro-reticle-ring" style="position:absolute;inset:2px;border-radius:9999px;border:3px solid #f59e0b;background:rgba(245,158,11,0.18);"></div>
+      <div style="width:14px;height:14px;border-radius:9999px;background:#ef4444;border:2.5px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.45);"></div>
+    </div>`,
+  });
+}
+
+/**
+ * Sincroniza el recorte clip-path de la cortina comparadora en coordenadas de capa de Leaflet
+ * para que la línea divisoria se mantenga fija en pantalla incluso al arrastrar o hacer zoom.
+ */
+function CompareCurtainSync({
+  enabled,
+  splitPct,
+}: {
+  enabled: boolean;
+  splitPct: number;
+}) {
+  const map = useMap();
+
+  useEffect(() => {
+    const applyClip = () => {
+      const pane = map.getPane('agro-compare-pane');
+      if (!pane) return;
+      if (!enabled) {
+        pane.style.clipPath = '';
+        return;
+      }
+      const size = map.getSize();
+      const splitX = (splitPct / 100) * size.x;
+      const nw = map.containerPointToLayerPoint([splitX, 0]);
+      const se = map.containerPointToLayerPoint([size.x, size.y]);
+      pane.style.clipPath = `polygon(${nw.x}px ${nw.y}px, ${se.x}px ${nw.y}px, ${se.x}px ${se.y}px, ${nw.x}px ${se.y}px)`;
+    };
+
+    applyClip();
+    map.on('move zoom resize viewreset', applyClip);
+    return () => {
+      map.off('move zoom resize viewreset', applyClip);
+    };
+  }, [enabled, map, splitPct]);
+
+  return null;
+}
+
+/**
+ * Hace pan suave hacia el puntero rápido capturado desde el portapapeles.
+ */
+function MapPanToTarget({
+  target,
+  panNonce,
+}: {
+  target: [number, number] | null;
+  panNonce: number;
+}) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!target || panNonce === 0) return;
+    map.panTo(target, { animate: true, duration: 0.45 });
+  }, [map, panNonce, target]);
+
+  return null;
 }
 
 /**
@@ -111,6 +199,7 @@ function MapViewportSync({
 }
 
 export function SatelliteMap2D({
+  plotName,
   vertices,
   metrics,
   frame,
@@ -124,6 +213,7 @@ export function SatelliteMap2D({
   onOpenApiKeys,
   apiKeyVersion,
   onEditVertexGps,
+  onAppendVertexGps,
   showPlants,
   showCanopies,
   showStructure,
@@ -133,6 +223,27 @@ export function SatelliteMap2D({
   const [overlayOpacity, setOverlayOpacity] = useState<number>(0.82);
   const [showAlignPanel, setShowAlignPanel] = useState<boolean>(false);
   const [fitTrigger, setFitTrigger] = useState<number>(0);
+
+  // Bloque 3: Realce de nitidez, Cortina Comparadora, Referencia HD externa y Puntero Rápido HD
+  const [sharpenTiles, setSharpenTiles] = useState<boolean>(false);
+  const [compareEnabled, setCompareEnabled] = useState<boolean>(false);
+  const [compareRightId, setCompareRightId] = useState<SatelliteImageryId>('sentinel2-recent');
+  const [compareSentinelFallback, setCompareSentinelFallback] = useState<boolean>(false);
+  const [splitPct, setSplitPct] = useState<number>(50);
+  const [isDraggingCurtain, setIsDraggingCurtain] = useState<boolean>(false);
+  const mapWrapperRef = useRef<HTMLDivElement | null>(null);
+
+  const [showExternalHdMenu, setShowExternalHdMenu] = useState<boolean>(false);
+  const [copiedCentroid, setCopiedCentroid] = useState<boolean>(false);
+  const [earthKmlNotice, setEarthKmlNotice] = useState<boolean>(false);
+
+  const [quickPointerActive, setQuickPointerActive] = useState<boolean>(false);
+  const [pastedTarget, setPastedTarget] = useState<GpsCoord | null>(null);
+  const [panNonce, setPanNonce] = useState<number>(0);
+  const [targetVertexIdx, setTargetVertexIdx] = useState<number>(0);
+  const [pointerFeedback, setPointerFeedback] = useState<string | null>(null);
+
+  const reticleIcon = useMemo(() => createReticleDivIcon(), []);
 
   // Sincronizar si el usuario cambia la fuente satelital desde 3D o desde el Radar
   useEffect(() => {
@@ -144,6 +255,20 @@ export function SatelliteMap2D({
     return isImageryLayerAvailable('maptiler-sat');
   })();
 
+  // Elegir una capa derecha por defecto diferente a la izquierda cuando se activa Comparar satélites
+  useEffect(() => {
+    if (!compareEnabled) return;
+    if (compareRightId === baseLayerId || (compareRightId === 'maptiler-sat' && !maptilerAvailable)) {
+      const nextRight: SatelliteImageryId =
+        baseLayerId !== 'maptiler-sat' && maptilerAvailable
+          ? 'maptiler-sat'
+          : baseLayerId !== 'sentinel2-recent'
+            ? 'sentinel2-recent'
+            : 'esri-hd';
+      setCompareRightId(nextRight);
+    }
+  }, [baseLayerId, compareEnabled, compareRightId, maptilerAvailable]);
+
   const effectiveLayerId: MapBaseLayerId =
     baseLayerId === 'maptiler-sat' && !maptilerAvailable ? 'esri-hd' : baseLayerId;
   const activeLayer = IMAGERY_LAYERS[effectiveLayerId];
@@ -151,6 +276,135 @@ export function SatelliteMap2D({
     activeLayer.getLeafletUrl(
       effectiveLayerId === 'sentinel2-recent' ? sentinelUseFallback2024 : false,
     ) ?? IMAGERY_LAYERS['esri-hd'].getLeafletUrl()!;
+
+  const effectiveRightId: SatelliteImageryId =
+    compareRightId === 'maptiler-sat' && !maptilerAvailable ? 'sentinel2-recent' : compareRightId;
+  const rightLayer = IMAGERY_LAYERS[effectiveRightId];
+  const rightTileUrl =
+    rightLayer.getLeafletUrl(
+      effectiveRightId === 'sentinel2-recent' ? compareSentinelFallback : false,
+    ) ?? IMAGERY_LAYERS['sentinel2-recent'].getLeafletUrl(true)!;
+
+  const centroidTrueGps = useMemo(
+    () => localToGps(metrics.centroid, frame),
+    [frame, metrics.centroid],
+  );
+
+  // Procesar texto pegado (Ctrl+V o botón Pegar coordenada)
+  const applyClipboardText = (rawText: string) => {
+    const parsed = parseCoordFromClipboard(rawText);
+    if (!parsed) {
+      setPointerFeedback(
+        'No se detectó una coordenada válida. Copia "lat, lng" o una URL de Google Maps.',
+      );
+      return;
+    }
+    setPastedTarget({ lat: parsed.lat, lng: parsed.lng });
+    setPanNonce((n) => n + 1);
+    setPointerFeedback(null);
+  };
+
+  // Escuchar eventos globales de `paste` mientras Puntero Rápido HD está activo en la vista 2D
+  useEffect(() => {
+    if (!quickPointerActive) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl &&
+        (targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.isContentEditable)
+      ) {
+        return;
+      }
+      const text = e.clipboardData?.getData('text') ?? '';
+      if (!text.trim()) return;
+      const parsed = parseCoordFromClipboard(text);
+      if (parsed) {
+        e.preventDefault();
+        setPastedTarget({ lat: parsed.lat, lng: parsed.lng });
+        setPanNonce((n) => n + 1);
+        setPointerFeedback(null);
+      } else {
+        setPointerFeedback('El texto pegado no contiene coordenadas válidas (lat, lng).');
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [quickPointerActive]);
+
+  const handleReadClipboardButton = async () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        applyClipboardText(text);
+        return;
+      } catch {
+        // Fallback manual si el navegador bloquea permiso de lectura directa del portapapeles
+      }
+    }
+    const manual = window.prompt(
+      'Pega aquí las coordenadas (ej. 2.192827, -76.634058) o URL de Google Maps:',
+    );
+    if (manual) applyClipboardText(manual);
+  };
+
+  const handleOpenGoogleMapsMirror = () => {
+    const url = buildGoogleMapsHdUrl(centroidTrueGps, 20);
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    if (isMobile) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const halfW = Math.max(520, Math.round(window.screen.availWidth / 2));
+    const fullH = Math.max(640, window.screen.availHeight);
+    const left = Math.max(0, window.screen.availWidth - halfW);
+    window.open(
+      url,
+      'agroGoogleMapsMirror',
+      `width=${halfW},height=${fullH},left=${left},top=0,noopener,noreferrer`,
+    );
+  };
+
+  const handleDownloadKmlForGoogleEarth = () => {
+    const kml = serializePolygonToKml(
+      vertices.map((v) => v.gps),
+      {
+        name: plotName,
+        areaM2: metrics.areaM2,
+        vertexIds: vertices.map((v) => v.id),
+      },
+    );
+    const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'lote-agro-terrain.kml';
+    a.click();
+    URL.revokeObjectURL(url);
+    setEarthKmlNotice(true);
+    window.setTimeout(() => setEarthKmlNotice(false), 4500);
+  };
+
+  const handleCopyCentroid = async () => {
+    const text = `${centroidTrueGps.lat.toFixed(6)}, ${centroidTrueGps.lng.toFixed(6)}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCentroid(true);
+      window.setTimeout(() => setCopiedCentroid(false), 2200);
+    } catch {
+      window.prompt('Coordenadas del centroide (Lat, Lng):', text);
+    }
+  };
+
+  const updateCurtainFromClientX = (clientX: number) => {
+    const el = mapWrapperRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setSplitPct(Math.max(8, Math.min(92, pct)));
+  };
 
   // Helper para proyectar cualquier punto local (x, y) a coordenadas GPS visuales alineadas al fondo satelital
   const toDisplayLatLng = useMemo(() => {
@@ -182,8 +436,19 @@ export function SatelliteMap2D({
 
   const hasShift = Math.abs(satAlignment.eastM) > 0.01 || Math.abs(satAlignment.northM) > 0.01;
 
+  const pastedDisplayLatLng = useMemo<[number, number] | null>(() => {
+    if (!pastedTarget) return null;
+    const shifted = shiftGpsByMeters(pastedTarget, satAlignment, frame);
+    return [shifted.lat, shifted.lng];
+  }, [frame, pastedTarget, satAlignment]);
+
   return (
-    <div className="relative h-full w-full overflow-hidden bg-slate-900">
+    <div
+      ref={mapWrapperRef}
+      className={`relative h-full w-full overflow-hidden bg-slate-900 ${
+        sharpenTiles ? 'agro-sat-sharpen' : ''
+      }`}
+    >
       <MapContainer
         center={initialCenter}
         zoom={18}
@@ -209,6 +474,30 @@ export function SatelliteMap2D({
               : undefined
           }
         />
+
+        {/* Cortina Comparadora (Split View): segunda capa satelital en pane recortado con clip-path */}
+        <Pane name="agro-compare-pane" style={{ zIndex: 210 }}>
+          {compareEnabled && (
+            <TileLayer
+              key={`cmp-${rightLayer.id}-${compareSentinelFallback ? '2024' : '2025'}-${apiKeyVersion}`}
+              url={rightTileUrl}
+              attribution={rightLayer.attribution}
+              maxZoom={rightLayer.maxZoom}
+              maxNativeZoom={rightLayer.maxNativeZoom}
+              eventHandlers={
+                effectiveRightId === 'sentinel2-recent' && !compareSentinelFallback
+                  ? {
+                      tileerror: () => {
+                        setCompareSentinelFallback(true);
+                      },
+                    }
+                  : undefined
+              }
+            />
+          )}
+        </Pane>
+        <CompareCurtainSync enabled={compareEnabled} splitPct={splitPct} />
+        <MapPanToTarget target={pastedDisplayLatLng} panNonce={panNonce} />
 
         <MapViewportSync boundsLatLng={polygonLatLngs} fitTrigger={fitTrigger} />
 
@@ -420,7 +709,43 @@ export function SatelliteMap2D({
             </Tooltip>
           </Marker>
         ))}
+        {/* Mira pulsante temporal de Puntero Rápido HD */}
+        {pastedDisplayLatLng && (
+          <Marker position={pastedDisplayLatLng} icon={reticleIcon} interactive={false} />
+        )}
       </MapContainer>
+
+      {/* Deslizador vertical arrastrable de la Cortina Comparadora (Split View) */}
+      {compareEnabled && (
+        <div
+          className="pointer-events-none absolute inset-y-0 z-[450]"
+          style={{ left: `${splitPct}%` }}
+        >
+          <div className="h-full w-0.5 -translate-x-1/2 bg-white shadow-[0_0_8px_rgba(15,23,42,0.85)]" />
+          <button
+            type="button"
+            aria-label="Arrastrar cortina comparadora de satélites"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setIsDraggingCurtain(true);
+              updateCurtainFromClientX(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if (!isDraggingCurtain) return;
+              updateCurtainFromClientX(e.clientX);
+            }}
+            onPointerUp={(e) => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+              setIsDraggingCurtain(false);
+            }}
+            className="pointer-events-auto absolute top-1/2 left-0 flex h-10 w-7 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-full border-2 border-white bg-slate-900/90 text-white shadow-lg transition hover:bg-emerald-700"
+          >
+            <Columns2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Selector de capa base + opacidad (esquina superior derecha) */}
       <div className="absolute top-3 right-3 z-[500] flex flex-col items-end gap-2">
@@ -491,6 +816,62 @@ export function SatelliteMap2D({
 
           <button
             type="button"
+            onClick={() => setSharpenTiles((v) => !v)}
+            title="Aplicar realce de nitidez sutil únicamente sobre las imágenes satelitales"
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+              sharpenTiles
+                ? 'bg-emerald-700 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Sparkles className="h-3 w-3" />
+            <span>Realce nitidez</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCompareEnabled((v) => !v)}
+            title="Comparar dos capas satelitales con cortina deslizante (Split View)"
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+              compareEnabled
+                ? 'bg-sky-700 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Columns2 className="h-3 w-3" />
+            <span>Comparar satélites</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQuickPointerActive((v) => !v)}
+            title="Capturar coordenadas desde Google Maps u otra app (Ctrl+V o portapapeles)"
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+              quickPointerActive
+                ? 'bg-amber-600 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Target className="h-3 w-3" />
+            <span>Puntero Rápido HD</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowExternalHdMenu((v) => !v)}
+            title="Referencia HD externa legal: Google Maps HD, Google Earth + KML y Copiar centroide"
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+              showExternalHdMenu
+                ? 'bg-slate-900 text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Globe className="h-3 w-3" />
+            <span>Referencia HD</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowAlignPanel((v) => !v)}
             className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
               showAlignPanel || hasShift
@@ -511,6 +892,147 @@ export function SatelliteMap2D({
             <Maximize2 className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        {/* Barra de selección de capa derecha cuando Comparar satélites está activo */}
+        {compareEnabled && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-200 bg-white/97 px-2.5 py-1.5 text-[11px] shadow-md backdrop-blur-xs">
+            <span className="font-bold text-slate-600">Izq: {activeLayer.shortLabel}</span>
+            <span className="text-slate-300">|</span>
+            <span className="font-bold text-sky-900">Der:</span>
+            {SATELLITE_IMAGERY_IDS.map((id) => {
+              const def = IMAGERY_LAYERS[id];
+              const isRight = effectiveRightId === id;
+              const missingKey = id === 'maptiler-sat' && !maptilerAvailable;
+              return (
+                <button
+                  key={`cmp-btn-${id}`}
+                  type="button"
+                  onClick={() => {
+                    if (missingKey) {
+                      onOpenApiKeys();
+                      return;
+                    }
+                    setCompareRightId(id);
+                  }}
+                  className={`rounded-md px-2 py-0.5 text-[10.5px] font-bold transition ${
+                    isRight
+                      ? 'bg-sky-700 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {def.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Toolkit Legal: Referencia HD Externa (Google Maps / Google Earth + KML / Copiar centroide) */}
+        {showExternalHdMenu && (
+          <div className="w-80 max-w-[90vw] rounded-xl border border-slate-200 bg-white/97 p-3 text-xs shadow-xl backdrop-blur-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Globe className="h-3.5 w-3.5 text-emerald-700" />
+                <span className="font-extrabold text-slate-900">
+                  Referencia HD Externa (Google Maps / Earth)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExternalHdMenu(false)}
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="mt-2.5 space-y-1.5">
+              <button
+                type="button"
+                onClick={handleOpenGoogleMapsMirror}
+                className="flex w-full items-center justify-between rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-800"
+              >
+                <span>Abrir espejo Google Maps HD</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
+
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadKmlForGoogleEarth}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-950 transition hover:bg-sky-100"
+                >
+                  <span>Google Earth + KML</span>
+                </button>
+                <a
+                  href={buildGoogleEarthWebUrl(centroidTrueGps)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-50"
+                >
+                  <span>Earth Web</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyCentroid}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"
+              >
+                {copiedCentroid ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-700" />
+                    <span className="text-emerald-800">¡Centroide copiado!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>
+                      Copiar centroide ({centroidTrueGps.lat.toFixed(5)},{' '}
+                      {centroidTrueGps.lng.toFixed(5)})
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {earthKmlNotice && (
+                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-emerald-900">
+                  KML descargado con polígono y marcadores P1..P{vertices.length}. Arrástralo en
+                  Google Earth Web.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Barra de Puntero Rápido HD (Capturar coordenadas desde Portapapeles / Ctrl+V) */}
+        {quickPointerActive && (
+          <div className="w-[340px] max-w-[92vw] rounded-xl border border-amber-300 bg-amber-50/97 p-2.5 text-xs shadow-lg backdrop-blur-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Target className="h-3.5 w-3.5 text-amber-700" />
+                <span className="font-extrabold text-amber-950">Puntero Rápido HD (Portapapeles)</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleReadClipboardButton}
+                className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2 py-1 text-[10.5px] font-bold text-white hover:bg-amber-700"
+              >
+                <ClipboardPaste className="h-3 w-3" />
+                <span>Pegar coordenada</span>
+              </button>
+            </div>
+            <p className="mt-1 text-[10.5px] leading-snug text-amber-900">
+              En Google Maps: clic derecho → copiar coordenadas → vuelve aquí o pega (Ctrl+V).
+            </p>
+            {pointerFeedback && (
+              <p className="mt-1.5 rounded bg-white/90 px-2 py-1 text-[10.5px] font-semibold text-red-700">
+                {pointerFeedback}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Panel desplegable: Alinear fondo (Calibrar desfase satelital ±10 m N/S/E/O) */}
         {showAlignPanel && (
@@ -659,13 +1181,80 @@ export function SatelliteMap2D({
         )}
       </div>
 
+      {/* Mini-barra de acción inmediata al capturar una coordenada con Puntero Rápido HD */}
+      {pastedTarget && (
+        <div className="absolute right-3 bottom-12 left-3 z-[520] flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white/97 px-3 py-2 text-xs shadow-xl backdrop-blur-xs">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
+            <span className="font-mono-tabular font-bold text-slate-900">
+              {pastedTarget.lat.toFixed(6)}, {pastedTarget.lng.toFixed(6)}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label="Seleccionar vértice a mover"
+              value={Math.min(targetVertexIdx, Math.max(0, vertices.length - 1))}
+              onChange={(e) => setTargetVertexIdx(Number(e.target.value))}
+              className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono-tabular text-[11px] font-bold text-slate-800"
+            >
+              {vertices.map((v, idx) => (
+                <option key={v.id} value={idx}>
+                  {v.id}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                const idx = Math.min(targetVertexIdx, Math.max(0, vertices.length - 1));
+                onEditVertexGps(idx, pastedTarget);
+                setPastedTarget(null);
+              }}
+              className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-800"
+            >
+              Mover vértice {vertices[Math.min(targetVertexIdx, Math.max(0, vertices.length - 1))]?.id ?? 'P1'} aquí
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onAppendVertexGps(pastedTarget);
+                setPastedTarget(null);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-teal-800"
+            >
+              <PlusCircle className="h-3 w-3" />
+              <span>Agregar como nuevo vértice</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPanNonce((n) => n + 1)}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Centrar sin editar
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPastedTarget(null)}
+              className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+            >
+              Descartar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Resumen compacto inferior izquierdo */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-[500] flex items-center gap-2 rounded-lg border border-slate-200/90 bg-white/94 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs backdrop-blur-xs">
         <span className="font-mono-tabular font-bold text-emerald-900">
           {metrics.areaM2.toFixed(1)} m²
         </span>
         <span className="text-slate-300">|</span>
-        <span>Arrastra P1–P4 sobre el satélite para recalcular</span>
+        <span>Arrastra P1–P{vertices.length} sobre el satélite para recalcular</span>
       </div>
     </div>
   );

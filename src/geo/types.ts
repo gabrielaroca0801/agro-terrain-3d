@@ -134,15 +134,26 @@ export type TriangulationResult =
 export type RoofSlopeMode = 'parallel' | 'level';
 
 export type TerrainElevationMode = 'manual' | 'dem';
+export type ManualElevationSubMode = 'global' | 'field';
 
 export interface TerrainSlopeConfig {
   /** Modo heredado de elevación: pendiente manual o relieve satelital real (DEM) */
   mode?: TerrainElevationMode;
-  /** Motor topográfico multi-fuente activo ('flat' | 'aws-terrarium' | 'maptiler-rgb' | 'manual' | ...) */
+  /** Motor topográfico multi-fuente activo ('flat' | 'aws-terrarium' | 'maptiler-rgb' | 'opentopo-dem' | 'usgs-3dep' | 'manual' | ...) */
   sourceId?: import('./elevation/types').ElevationSourceId;
+  /** Sub-modo cuando sourceId === 'manual': 'global' (sliders inclinación/dirección) o 'field' (calibración IDW por vértices) */
+  manualSubMode?: ManualElevationSubMode;
+  /** Calibración real de campo por vértices (P1=0.00m, P2..Pn) + puntos internos opcionales */
+  fieldCalibration?: import('./elevation/fieldCalibrationProvider').FieldCalibrationData;
+  /** Puntos de control resueltos en coordenadas locales para evaluación IDW O(K) en 3D y Worker */
+  fieldControlPoints?: import('./elevation/fieldCalibrationProvider').FieldControlPoint[];
+  /** Estadísticas precalculadas de la calibración de campo (pendiente media y azimut de caída) */
+  fieldStats?: import('./elevation/fieldCalibrationProvider').FieldCalibrationStats;
+  /** Dataset seleccionado para consultas bajo demanda de OpenTopography ('COP30' | 'USGS10m') */
+  openTopoDataset?: import('./elevation/openTopoDemProvider').OpenTopoDatasetType;
   /** Suavizado gaussiano de la grilla DEM satelital (0 a 100%) */
   demSmoothing?: number;
-  /** Inclinación del lote en grados (0° a 35°) para modo manual */
+  /** Inclinación del lote en grados (0° a 35°) para modo manual global */
   slopeDeg: number;
   /** Dirección geográfica (azimut) hacia donde corre el agua cuesta abajo (0° = N, 90° = E, 180° = S, 270° = O) */
   fallAzimuthDeg: number;
