@@ -81,6 +81,19 @@ export const TRANSLATIONS = {
     structureSummaryHeader: 'Resumen Estructural',
     postsGeoHeader: 'Postes y Geometría del Techo',
     loadSimHeader: 'Simulación de Carga (Fruta Mojada)',
+    // Bloque 9: Exportadores de Ingeniería y Gestor Multi-Lote
+    exportEngineering: 'Exportar Ingeniería',
+    exportPdfTech: 'PDF Técnico (Multipágina)',
+    exportDxfCad: 'AutoCAD / Civil 3D (.DXF)',
+    exportGeoJson: 'QGIS / ArcGIS (.GeoJSON)',
+    exportKmlEarth: 'Google Earth (.KML)',
+    exportCsvTable: 'Tabla de Replanteo (.CSV)',
+    exportIcsCal: 'Calendario Agronómico (.ICS)',
+    exportProjectJson: 'Exportar proyecto (.json)',
+    importProjectJson: 'Importar proyecto (.json)',
+    pmNewPlot: 'Nuevo lote',
+    savedOfflineBadge: 'Guardado offline ✓',
+    savingOfflineBadge: 'Guardando...',
   },
   en: {
     // Header
@@ -162,6 +175,19 @@ export const TRANSLATIONS = {
     structureSummaryHeader: 'Structural Summary',
     postsGeoHeader: 'Posts & Roof Geometry',
     loadSimHeader: 'Load Simulation (Wet Fruit)',
+    // Block 9: Engineering Exporters & Multi-Plot Manager
+    exportEngineering: 'Export Engineering',
+    exportPdfTech: 'Technical PDF (Multipage)',
+    exportDxfCad: 'AutoCAD / Civil 3D (.DXF)',
+    exportGeoJson: 'QGIS / ArcGIS (.GeoJSON)',
+    exportKmlEarth: 'Google Earth (.KML)',
+    exportCsvTable: 'Staking Table (.CSV)',
+    exportIcsCal: 'Agronomic Calendar (.ICS)',
+    exportProjectJson: 'Export project (.json)',
+    importProjectJson: 'Import project (.json)',
+    pmNewPlot: 'New plot',
+    savedOfflineBadge: 'Saved offline ✓',
+    savingOfflineBadge: 'Saving...',
   },
 } as const;
 

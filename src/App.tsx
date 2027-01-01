@@ -19,6 +19,7 @@ import {
   StakingAndBomView,
   TrellisScene3D,
   WaterLayersToolbar,
+  type EngineeringExportHandlers,
   type EngineeringModalTab,
   type GrowthFinanceModalTab,
   type LocalImportUiState,
@@ -69,6 +70,7 @@ import {
   resolveElevationSourceId,
   resmoothDemGrid,
   scanCoverageRadar,
+  serializePolygonToKml,
   type ClimateAnalysisData,
   type ElevationSourceId,
   type FieldLevelPoint,
@@ -103,7 +105,9 @@ import {
   DEFAULT_UNIT_PRICES_USD,
   computeBillOfMaterials,
   computeProjectBudget,
+  computeStakingTable,
   computeStructuralEngineering,
+  generateStakingCsv,
   type StructuralEngineeringConfig,
   type StructureConfig,
 } from './structure';
@@ -111,6 +115,7 @@ import {
   DEFAULT_IRRIGATION_CONFIG,
   DEFAULT_IRRIGATION_PRICES_COP,
   DEFAULT_IRRIGATION_PRICES_USD,
+  appendIrrigationAndCuttingToCsv,
   computeIrrigationBudget,
   computeIrrigationDesign,
   getRecommendedCropIrrigationPreset,
@@ -118,7 +123,9 @@ import {
 } from './irrigation';
 import {
   auditCanopyClosureAtMonth,
+  buildIcsCalendar,
   evaluateCropGrowthAtMonth,
+  generateAgronomicCalendar,
   getDefaultPlantingDateIso,
   resolveGrowthCropId,
 } from './agronomy';
@@ -127,6 +134,14 @@ import {
   createDefaultCashFlowConfig,
   type CashFlowConfig,
 } from './economics';
+import {
+  downloadDxfFile,
+  downloadGeoJsonFile,
+  downloadTechnicalPdf,
+  rasterizeSvgElementToPng,
+  slugifyFilename,
+  type EngineeringProjectSnapshot,
+} from './export';
 import {
   buildPlotProgressFingerprint,
   loadFieldProgress,
@@ -138,15 +153,15 @@ import {
 import { useAgroComputeWorker } from './workers/useAgroComputeWorker';
 import { useI18n } from './i18n';
 import {
-  buildDefaultSeedScenarios,
-  deleteStoredPlot,
-  getLastActivePlotId,
-  listStoredPlots,
-  saveStoredPlot,
-  setLastActivePlotId,
-  type PlotScenarioState,
-  type StoredPlotScenario,
-} from './storage/plotStore';
+  buildSeedProjects,
+  deleteProject,
+  getLastActiveProjectId,
+  listProjects,
+  saveProject,
+  setLastActiveProjectId,
+  type ProjectStateSnapshot,
+  type StoredProject,
+} from './storage/projectDb';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -173,6 +188,10 @@ interface SavedProjectConfig {
     isTapeCalibrated?: boolean;
     satAlignment?: SatelliteAlignmentOffset;
     fieldProgress?: FieldProgressMap;
+    irrigationConfig?: IrrigationConfig;
+    engineeringConfig?: StructuralEngineeringConfig;
+    cashFlowConfig?: CashFlowConfig;
+    plantingDateIso?: string;
   };
 }
 
@@ -237,7 +256,7 @@ function createObstacleRecord(
 }
 
 export function App() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const initial = useMemo(() => createInitialGeoState(), []);
 
   // Estado geográfico universal de N vértices (3 a 100+ puntos)
@@ -251,10 +270,15 @@ export function App() {
   const [isTapeCalibrated, setIsTapeCalibrated] = useState(false);
   const [isDefineTerrainOpen, setIsDefineTerrainOpen] = useState(false);
 
-  // Gestor de Lotes Offline (IndexedDB / localStorage) + Estado de red + PWA Install
-  const [storedPlots, setStoredPlots] = useState<StoredPlotScenario[]>([]);
+  // Gestor de Lotes Offline (IndexedDB / localStorage) + Auto-guardado + Estado de red + PWA Install
+  const [storedPlots, setStoredPlots] = useState<StoredProject[]>([]);
   const [activePlotId, setActivePlotId] = useState<string | null>(null);
   const [isPlotManagerOpen, setIsPlotManagerOpen] = useState(false);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const hasHydratedDbRef = useRef(false);
+  const svg2dGetterRef = useRef<(() => SVGSVGElement | null) | null>(null);
+  const scene3dCaptureRef = useRef<(() => string | null) | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false,
   );
@@ -387,7 +411,7 @@ export function App() {
     };
   }, []);
 
-  const applyScenarioState = useCallback((st: PlotScenarioState) => {
+  const applyScenarioState = useCallback((st: ProjectStateSnapshot) => {
     setPlotName(st.plotName);
     setIsSotaraExample(st.isSotaraExample);
     setVertexSeeds(st.vertexSeeds);
@@ -414,6 +438,18 @@ export function App() {
     if (st.fieldProgress && typeof st.fieldProgress === 'object') {
       setFieldProgress(st.fieldProgress);
     }
+    if (st.irrigationConfig) {
+      setIrrigationConfig({ ...DEFAULT_IRRIGATION_CONFIG, ...st.irrigationConfig });
+    }
+    if (st.engineeringConfig) {
+      setEngineeringConfig({ ...DEFAULT_ENGINEERING_CONFIG, ...st.engineeringConfig });
+    }
+    if (st.cashFlowConfig) {
+      setCashFlowConfig((prev) => ({ ...prev, ...st.cashFlowConfig }));
+    }
+    if (typeof st.plantingDateIso === 'string' && st.plantingDateIso.length >= 8) {
+      setPlantingDateIso(st.plantingDateIso);
+    }
     setSelectedVertexIndex(null);
     setSelectedPlantKey(null);
     setSelectedPostId(null);
@@ -424,24 +460,25 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      let existing = await listStoredPlots();
+      let existing = await listProjects();
       if (existing.length === 0) {
-        const seeds = buildDefaultSeedScenarios();
+        const seeds = buildSeedProjects();
         for (const seed of seeds) {
-          existing = await saveStoredPlot(seed);
+          existing = await saveProject(seed);
         }
       }
       if (cancelled) return;
       setStoredPlots(existing);
-      const lastId = getLastActivePlotId();
+      const lastId = getLastActiveProjectId();
       const matched = existing.find((p) => p.id === lastId) ?? existing[0] ?? null;
       if (matched) {
         setActivePlotId(matched.id);
-        setLastActivePlotId(matched.id);
+        setLastActiveProjectId(matched.id);
         if (lastId && matched.id === lastId && matched.id !== 'seed-lote-casa-maracuya') {
           applyScenarioState(matched.state);
         }
       }
+      hasHydratedDbRef.current = true;
     })();
     return () => {
       cancelled = true;
@@ -1731,7 +1768,7 @@ export function App() {
   const handleSaveConfigJson = useCallback(() => {
     const bom = computeBillOfMaterials(plantingLayout, structure);
     const payload: SavedProjectConfig & { summary: unknown } = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       project: plotName,
       exportedAt: new Date().toISOString(),
       state: {
@@ -1750,6 +1787,10 @@ export function App() {
         isTapeCalibrated,
         satAlignment,
         fieldProgress,
+        irrigationConfig,
+        engineeringConfig,
+        cashFlowConfig,
+        plantingDateIso,
       },
       summary: {
         areaM2: Number(metrics.areaM2.toFixed(2)),
@@ -1775,17 +1816,21 @@ export function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'agro-terrain-sotara-config.json';
+    a.download = `${slugifyFilename(plotName)}-config.json`;
     a.click();
     URL.revokeObjectURL(url);
 
     setIoFeedback({
       kind: 'success',
-      message: 'Configuración completa guardada en agro-terrain-sotara-config.json.',
+      message: `Configuración completa guardada en ${slugifyFilename(plotName)}-config.json.`,
     });
   }, [
     baseLocalPoints,
+    cashFlowConfig,
+    engineeringConfig,
+    fieldProgress,
     frame,
+    irrigationConfig,
     isSotaraExample,
     isTapeCalibrated,
     metrics.areaM2,
@@ -1794,6 +1839,7 @@ export function App() {
     p4SouthOffsetM,
     plantOverrides,
     plantingConfig,
+    plantingDateIso,
     plantingLayout,
     plotName,
     satAlignment,
@@ -1863,6 +1909,18 @@ export function App() {
         if (st.fieldProgress && typeof st.fieldProgress === 'object') {
           setFieldProgress(st.fieldProgress);
         }
+        if (st.irrigationConfig) {
+          setIrrigationConfig({ ...DEFAULT_IRRIGATION_CONFIG, ...st.irrigationConfig });
+        }
+        if (st.engineeringConfig) {
+          setEngineeringConfig({ ...DEFAULT_ENGINEERING_CONFIG, ...st.engineeringConfig });
+        }
+        if (st.cashFlowConfig) {
+          setCashFlowConfig((prev) => ({ ...prev, ...st.cashFlowConfig }));
+        }
+        if (typeof st.plantingDateIso === 'string' && st.plantingDateIso.length >= 8) {
+          setPlantingDateIso(st.plantingDateIso);
+        }
         setSelectedVertexIndex(null);
         setSelectedPlantKey(null);
         setSelectedPostId(null);
@@ -1901,7 +1959,7 @@ export function App() {
   }, [installPromptEvent]);
 
   const buildCurrentScenarioRecord = useCallback(
-    (id: string, name: string): StoredPlotScenario => ({
+    (id: string, name: string): StoredProject => ({
       id,
       name,
       updatedAt: new Date().toISOString(),
@@ -1929,13 +1987,20 @@ export function App() {
         isTapeCalibrated,
         satAlignment,
         fieldProgress,
+        irrigationConfig,
+        engineeringConfig,
+        cashFlowConfig,
+        plantingDateIso,
       },
     }),
     [
       baseLocalPoints,
+      cashFlowConfig,
       customCrops,
+      engineeringConfig,
       fieldProgress,
       frame,
+      irrigationConfig,
       isSotaraExample,
       isTapeCalibrated,
       metrics.areaM2,
@@ -1943,6 +2008,7 @@ export function App() {
       p4SouthOffsetM,
       plantOverrides,
       plantingConfig,
+      plantingDateIso,
       plantingLayout.stats.activeCount,
       satAlignment,
       slopeConfig,
@@ -1954,44 +2020,61 @@ export function App() {
     ],
   );
 
+  // Auto-guardado offline con debounce (1.5 s) en IndexedDB / localStorage
+  useEffect(() => {
+    if (!hasHydratedDbRef.current || !activePlotId) return;
+    setAutoSaveStatus('saving');
+    const timer = window.setTimeout(() => {
+      const record = buildCurrentScenarioRecord(activePlotId, plotName);
+      void saveProject(record).then((updated) => {
+        setStoredPlots(updated);
+        setAutoSaveStatus('saved');
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [activePlotId, buildCurrentScenarioRecord, plotName]);
+
   const handleSaveOverwritePlot = useCallback(async () => {
     const id = activePlotId ?? `plot-${Date.now()}`;
     const existing = storedPlots.find((p) => p.id === id);
     const name = existing?.name ?? plotName;
     const record = buildCurrentScenarioRecord(id, name);
-    const updated = await saveStoredPlot(record);
+    const updated = await saveProject(record);
     setStoredPlots(updated);
     setActivePlotId(id);
-    setLastActivePlotId(id);
+    setLastActiveProjectId(id);
     setPlotName(name);
+    setAutoSaveStatus('saved');
   }, [activePlotId, buildCurrentScenarioRecord, plotName, storedPlots]);
 
   const handleSaveAsNewPlot = useCallback(
     async (name: string) => {
       const id = `plot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const record = buildCurrentScenarioRecord(id, name);
-      const updated = await saveStoredPlot(record);
+      const updated = await saveProject(record);
       setStoredPlots(updated);
       setActivePlotId(id);
-      setLastActivePlotId(id);
+      setLastActiveProjectId(id);
       setPlotName(name);
+      setAutoSaveStatus('saved');
     },
     [buildCurrentScenarioRecord],
   );
 
   const handleOpenPlot = useCallback(
-    (scenario: StoredPlotScenario) => {
+    (scenario: StoredProject) => {
       applyScenarioState(scenario.state);
       setActivePlotId(scenario.id);
-      setLastActivePlotId(scenario.id);
+      setLastActiveProjectId(scenario.id);
+      setAutoSaveStatus('saved');
       setIoFeedback({ kind: 'success', message: `${t('pmLoadedToast')} (${scenario.name})` });
     },
     [applyScenarioState, t],
   );
 
-  const handleDuplicatePlot = useCallback(async (scenario: StoredPlotScenario) => {
+  const handleDuplicatePlot = useCallback(async (scenario: StoredProject) => {
     const copyName = `${scenario.name} (Copia)`;
-    const copy: StoredPlotScenario = {
+    const copy: StoredProject = {
       ...scenario,
       id: `plot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: copyName,
@@ -2001,7 +2084,7 @@ export function App() {
         plotName: copyName,
       },
     };
-    const updated = await saveStoredPlot(copy);
+    const updated = await saveProject(copy);
     setStoredPlots(updated);
   }, []);
 
@@ -2009,7 +2092,7 @@ export function App() {
     async (id: string, nextName: string) => {
       const target = storedPlots.find((p) => p.id === id);
       if (!target) return;
-      const renamed: StoredPlotScenario = {
+      const renamed: StoredProject = {
         ...target,
         name: nextName,
         updatedAt: new Date().toISOString(),
@@ -2018,7 +2101,7 @@ export function App() {
           plotName: nextName,
         },
       };
-      const updated = await saveStoredPlot(renamed);
+      const updated = await saveProject(renamed);
       setStoredPlots(updated);
       if (id === activePlotId) {
         setPlotName(nextName);
@@ -2029,15 +2112,256 @@ export function App() {
 
   const handleDeletePlot = useCallback(
     async (id: string) => {
-      const updated = await deleteStoredPlot(id);
+      const updated = await deleteProject(id);
       setStoredPlots(updated);
       if (activePlotId === id) {
         const nextActive = updated[0]?.id ?? null;
         setActivePlotId(nextActive);
-        setLastActivePlotId(nextActive);
+        setLastActiveProjectId(nextActive);
       }
     },
     [activePlotId],
+  );
+
+  // =========================================================================
+  // BLOQUE 9: Exportadores de Ingeniería Unificados (PDF, DXF, GeoJSON, KML, CSV, ICS)
+  // =========================================================================
+  const buildEngineeringSnapshot = useCallback(
+    (
+      plan2dPngDataUrl?: string | null,
+      scene3dPngDataUrl?: string | null,
+    ): EngineeringProjectSnapshot => {
+      const bom = computeBillOfMaterials(plantingLayout, structure);
+      const cur = cashFlowConfig.currency;
+      const budget = computeProjectBudget(
+        bom,
+        metrics.areaM2,
+        cur,
+        cur === 'COP' ? DEFAULT_UNIT_PRICES_COP : DEFAULT_UNIT_PRICES_USD,
+      );
+      const irBudget = computeIrrigationBudget(
+        irrigationDesign.bom,
+        cur,
+        cur === 'COP' ? DEFAULT_IRRIGATION_PRICES_COP : DEFAULT_IRRIGATION_PRICES_USD,
+      );
+      const stakingTable = computeStakingTable(vertices, frame, plantingLayout, structure);
+      const calendarTasks = generateAgronomicCalendar({
+        plantingDateIso,
+        cropId: activeGrowthCropId,
+        cropName: plantingConfig.cropName ?? growthState.cropName,
+        plotName,
+        activePlantsCount: plantingLayout.stats.activeCount,
+        totalPostsCount: structure.stats.totalPosts,
+        hasOverheadStructure: structuralEngineering.hasOverheadStructure,
+        includeIrrigation: cashFlowConfig.includeIrrigationInCapex || showIrrigationNetwork,
+        climateDelayPercent: effectiveClimateDelayPercent,
+        recommendedPruningMonth: canopyAudit.recommendedPruningMonth,
+      });
+
+      return {
+        plotName,
+        exportedAt: new Date().toISOString(),
+        lang,
+        vertices,
+        metrics,
+        frame,
+        slopeConfig: resolvedSlopeConfig,
+        plantingLayout,
+        structure,
+        bom,
+        budget,
+        stakingTable,
+        fieldProgress,
+        contourAnalysis,
+        flowAnalysis,
+        climate: climateData,
+        suitability: suitabilityReport,
+        irrigation: irrigationDesign,
+        irrigationBudget: irBudget,
+        includeIrrigationInBudget: cashFlowConfig.includeIrrigationInCapex,
+        showIrrigationInCad: showIrrigationNetwork,
+        engineering: structuralEngineering,
+        cashFlowReport,
+        calendarTasks,
+        plan2dPngDataUrl: plan2dPngDataUrl ?? null,
+        scene3dPngDataUrl: scene3dPngDataUrl ?? null,
+      };
+    },
+    [
+      activeGrowthCropId,
+      canopyAudit.recommendedPruningMonth,
+      cashFlowConfig.currency,
+      cashFlowConfig.includeIrrigationInCapex,
+      cashFlowReport,
+      climateData,
+      contourAnalysis,
+      effectiveClimateDelayPercent,
+      fieldProgress,
+      flowAnalysis,
+      frame,
+      growthState.cropName,
+      irrigationDesign,
+      lang,
+      metrics,
+      plantingConfig.cropName,
+      plantingDateIso,
+      plantingLayout,
+      plotName,
+      resolvedSlopeConfig,
+      showIrrigationNetwork,
+      structuralEngineering,
+      structure,
+      suitabilityReport,
+      vertices,
+    ],
+  );
+
+  const handleExportPdfReport = useCallback(async () => {
+    setIsExportingPdf(true);
+    try {
+      const svgEl = svg2dGetterRef.current?.() ?? null;
+      const plan2dPng = await rasterizeSvgElementToPng(svgEl, 1400, 960);
+      const scene3dPng = scene3dCaptureRef.current?.() ?? null;
+      const snapshot = buildEngineeringSnapshot(plan2dPng, scene3dPng);
+      downloadTechnicalPdf(snapshot);
+      setIoFeedback({
+        kind: 'success',
+        message: `Reporte técnico PDF generado: reporte-tecnico-${slugifyFilename(plotName)}.pdf`,
+      });
+    } catch (err) {
+      setIoFeedback({
+        kind: 'error',
+        message:
+          err instanceof Error ? err.message : 'No se pudo generar el reporte técnico PDF.',
+      });
+    } finally {
+      setIsExportingPdf(false);
+    }
+  }, [buildEngineeringSnapshot, plotName]);
+
+  const handleExportDxf = useCallback(() => {
+    const snapshot = buildEngineeringSnapshot();
+    downloadDxfFile(snapshot);
+    setIoFeedback({
+      kind: 'success',
+      message: `Plano CAD exportado: ${slugifyFilename(plotName)}.dxf`,
+    });
+  }, [buildEngineeringSnapshot, plotName]);
+
+  const handleExportGeoJson = useCallback(() => {
+    const snapshot = buildEngineeringSnapshot();
+    downloadGeoJsonFile(snapshot);
+    setIoFeedback({
+      kind: 'success',
+      message: `Capa GIS exportada: ${slugifyFilename(plotName)}.geojson`,
+    });
+  }, [buildEngineeringSnapshot, plotName]);
+
+  const handleExportKml = useCallback(() => {
+    const kml = serializePolygonToKml(
+      vertices.map((v) => v.gps),
+      {
+        name: plotName,
+        areaM2: metrics.areaM2,
+        vertexIds: vertices.map((v) => v.id),
+      },
+    );
+    const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slugifyFilename(plotName)}.kml`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setIoFeedback({
+      kind: 'success',
+      message: `Archivo KML exportado: ${slugifyFilename(plotName)}.kml`,
+    });
+  }, [metrics.areaM2, plotName, vertices]);
+
+  const handleExportCsv = useCallback(() => {
+    const staking = computeStakingTable(vertices, frame, plantingLayout, structure);
+    const csv = appendIrrigationAndCuttingToCsv(
+      generateStakingCsv(staking.rows),
+      irrigationDesign,
+      structuralEngineering,
+    );
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slugifyFilename(plotName)}-replanteo.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setIoFeedback({
+      kind: 'success',
+      message: `Tabla de replanteo exportada: ${slugifyFilename(plotName)}-replanteo.csv`,
+    });
+  }, [frame, irrigationDesign, plantingLayout, plotName, structuralEngineering, structure, vertices]);
+
+  const handleExportIcs = useCallback(() => {
+    const tasks = generateAgronomicCalendar({
+      plantingDateIso,
+      cropId: activeGrowthCropId,
+      cropName: plantingConfig.cropName ?? growthState.cropName,
+      plotName,
+      activePlantsCount: plantingLayout.stats.activeCount,
+      totalPostsCount: structure.stats.totalPosts,
+      hasOverheadStructure: structuralEngineering.hasOverheadStructure,
+      includeIrrigation: cashFlowConfig.includeIrrigationInCapex || showIrrigationNetwork,
+      climateDelayPercent: effectiveClimateDelayPercent,
+      recommendedPruningMonth: canopyAudit.recommendedPruningMonth,
+    });
+    const ics = buildIcsCalendar(tasks, plotName);
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `calendario-${activeGrowthCropId}.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setIoFeedback({
+      kind: 'success',
+      message: `Calendario exportado: calendario-${activeGrowthCropId}.ics`,
+    });
+  }, [
+    activeGrowthCropId,
+    canopyAudit.recommendedPruningMonth,
+    cashFlowConfig.includeIrrigationInCapex,
+    effectiveClimateDelayPercent,
+    growthState.cropName,
+    plantingConfig.cropName,
+    plantingDateIso,
+    plantingLayout.stats.activeCount,
+    plotName,
+    showIrrigationNetwork,
+    structuralEngineering.hasOverheadStructure,
+    structure.stats.totalPosts,
+  ]);
+
+  const engineeringExports = useMemo<EngineeringExportHandlers>(
+    () => ({
+      onExportPdf: handleExportPdfReport,
+      onExportDxf: handleExportDxf,
+      onExportGeoJson: handleExportGeoJson,
+      onExportKml: handleExportKml,
+      onExportCsv: handleExportCsv,
+      onExportIcs: handleExportIcs,
+      onExportJson: handleSaveConfigJson,
+      onImportJson: handleLoadConfigJson,
+      isExportingPdf,
+    }),
+    [
+      handleExportCsv,
+      handleExportDxf,
+      handleExportGeoJson,
+      handleExportIcs,
+      handleExportKml,
+      handleExportPdfReport,
+      handleLoadConfigJson,
+      handleSaveConfigJson,
+      isExportingPdf,
+    ],
   );
 
   return (
@@ -2051,6 +2375,7 @@ export function App() {
         vertexCount={vertices.length}
         isSotaraExample={isSotaraExample}
         savedPlotsCount={storedPlots.length}
+        autoSaveStatus={autoSaveStatus}
         isOffline={isOffline}
         canInstallPwa={installPromptEvent !== null}
         onInstallPwa={handleInstallPwa}
@@ -2118,6 +2443,7 @@ export function App() {
         onChangeSnapStep={setSnapStepM}
         onResetAll={handleResetAll}
         onExportJson={handleSaveConfigJson}
+        engineeringExports={engineeringExports}
       />
 
       {viewMode === 'ar' ? (
@@ -2377,6 +2703,9 @@ export function App() {
                       onPlaceTankAt={handlePlaceTankAt}
                       unsafeSpanIds={structuralEngineering.unsafeSpanIds}
                       unsafePostIds={structuralEngineering.unsafePostIds}
+                      onRegisterSvgGetter={(getter) => {
+                        svg2dGetterRef.current = getter;
+                      }}
                     />
                   )}
                 </div>
@@ -2440,6 +2769,9 @@ export function App() {
                   onChangeGrowthMonth={setGrowthMonth}
                   growthState={growthState}
                   canopyAudit={canopyAudit}
+                  onRegisterSnapshotCapture={(fn) => {
+                    scene3dCaptureRef.current = fn;
+                  }}
                 />
               </div>
             )}
@@ -2463,12 +2795,15 @@ export function App() {
         plots={storedPlots}
         activePlotId={activePlotId}
         currentPlotName={plotName}
+        autoSaveStatus={autoSaveStatus}
         onSaveOverwriteCurrent={handleSaveOverwritePlot}
         onSaveAsNew={handleSaveAsNewPlot}
+        onNewPlot={() => setIsDefineTerrainOpen(true)}
         onOpenPlot={handleOpenPlot}
         onDuplicatePlot={handleDuplicatePlot}
         onRenamePlot={handleRenamePlot}
         onDeletePlot={handleDeletePlot}
+        exports={engineeringExports}
       />
       <ApiKeysModal
         isOpen={isApiKeysOpen}

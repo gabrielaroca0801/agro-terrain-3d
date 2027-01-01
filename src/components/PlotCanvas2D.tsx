@@ -68,6 +68,7 @@ interface PlotCanvas2DProps {
   onPlaceTankAt?: (pos: Point2D) => void;
   unsafeSpanIds?: string[];
   unsafePostIds?: string[];
+  onRegisterSvgGetter?: (getter: (() => SVGSVGElement | null) | null) => void;
 }
 
 interface Camera {
@@ -137,9 +138,16 @@ export function PlotCanvas2D({
   onPlaceTankAt,
   unsafeSpanIds,
   unsafePostIds,
+  onRegisterSvgGetter,
 }: PlotCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    if (!onRegisterSvgGetter) return;
+    onRegisterSvgGetter(() => svgRef.current);
+    return () => onRegisterSvgGetter(null);
+  }, [onRegisterSvgGetter]);
 
   const [size, setSize] = useState({ width: 900, height: 640 });
   const [camera, setCamera] = useState<Camera>({

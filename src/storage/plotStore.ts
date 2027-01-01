@@ -21,7 +21,13 @@ import {
   type PlantOverrideMap,
   type PlantingConfig,
 } from '../layout';
-import { DEFAULT_STRUCTURE_CONFIG, type StructureConfig } from '../structure';
+import {
+  DEFAULT_STRUCTURE_CONFIG,
+  type StructuralEngineeringConfig,
+  type StructureConfig,
+} from '../structure';
+import type { IrrigationConfig } from '../irrigation';
+import type { CashFlowConfig } from '../economics';
 import type { FieldProgressMap } from '../ar';
 
 export interface PlotScenarioState {
@@ -41,6 +47,11 @@ export interface PlotScenarioState {
   isTapeCalibrated: boolean;
   satAlignment: SatelliteAlignmentOffset;
   fieldProgress?: FieldProgressMap;
+  /** Campos extendidos Bloque 7–9 (retrocompatibles) */
+  irrigationConfig?: IrrigationConfig;
+  engineeringConfig?: StructuralEngineeringConfig;
+  cashFlowConfig?: CashFlowConfig;
+  plantingDateIso?: string;
 }
 
 export interface StoredPlotScenario {

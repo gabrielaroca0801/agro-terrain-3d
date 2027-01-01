@@ -154,6 +154,7 @@ interface TrellisScene3DProps {
   onChangeGrowthMonth?: (month: number) => void;
   growthState?: CropGrowthState;
   canopyAudit?: CanopyClosureAudit;
+  onRegisterSnapshotCapture?: (captureFn: (() => string | null) | null) => void;
 }
 
 function getLodTier(activePlantCount: number): LodTier {
@@ -206,6 +207,34 @@ function PerformanceProbe({
       });
     }
   });
+
+  return null;
+}
+
+/**
+ * Puente de captura bajo demanda para el PDF Técnico (Bloque 9):
+ * renderiza un frame justo antes de `toDataURL('image/png')` para evitar imágenes negras
+ * sin activar `preserveDrawingBuffer` de forma permanente.
+ */
+function SnapshotCaptureBridge({
+  onRegister,
+}: {
+  onRegister?: (captureFn: (() => string | null) | null) => void;
+}) {
+  const { gl, scene, camera } = useThree();
+
+  useEffect(() => {
+    if (!onRegister) return;
+    onRegister(() => {
+      try {
+        gl.render(scene, camera);
+        return gl.domElement.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    });
+    return () => onRegister(null);
+  }, [camera, gl, onRegister, scene]);
 
   return null;
 }
@@ -1595,6 +1624,7 @@ export function TrellisScene3D({
   onChangeGrowthMonth,
   growthState,
   canopyAudit,
+  onRegisterSnapshotCapture,
 }: TrellisScene3DProps) {
   const { t } = useI18n();
   const [cameraMode, setCameraMode] = useState<CameraMode3D>('orbit');
@@ -1816,6 +1846,7 @@ export function TrellisScene3D({
         <fog attach="fog" args={[skyColor, 65, 220]} />
 
         <PerformanceProbe enabled={showPerfHud} onReport={setPerfStats} />
+        <SnapshotCaptureBridge onRegister={onRegisterSnapshotCapture} />
 
         {/* Iluminación solar astronómica real para Sotará, Cauca (2.19° N) */}
         <ambientLight intensity={0.38} />

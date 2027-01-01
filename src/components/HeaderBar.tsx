@@ -1,18 +1,26 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Box,
+  Calendar,
   Camera,
+  CheckCircle2,
+  ChevronDown,
   CircleDot,
   ClipboardList,
   Columns2,
   Compass,
   Construction,
   Download,
+  FileCode2,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
   FolderKanban,
   Globe,
   Grid,
   KeyRound,
   Map,
+  MapPin,
   Pentagon,
   RotateCcw,
   Smartphone,
@@ -21,6 +29,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import type { EngineeringExportHandlers } from './PlotManagerModal';
 
 export type SnapStepM = 0 | 0.1 | 0.5 | 1;
 export type ViewMode = '2d' | 'split' | '3d' | 'staking' | 'ar';
@@ -30,6 +39,7 @@ interface HeaderBarProps {
   vertexCount: number;
   isSotaraExample: boolean;
   savedPlotsCount: number;
+  autoSaveStatus?: 'saved' | 'saving';
   isOffline: boolean;
   canInstallPwa: boolean;
   onInstallPwa: () => void;
@@ -59,6 +69,7 @@ interface HeaderBarProps {
   onChangeSnapStep: (step: SnapStepM) => void;
   onResetAll: () => void;
   onExportJson: () => void;
+  engineeringExports?: EngineeringExportHandlers;
 }
 
 export function HeaderBar({
@@ -66,6 +77,7 @@ export function HeaderBar({
   vertexCount,
   isSotaraExample,
   savedPlotsCount,
+  autoSaveStatus = 'saved',
   isOffline,
   canInstallPwa,
   onInstallPwa,
@@ -91,9 +103,23 @@ export function HeaderBar({
   onToggleGpsReference,
   onResetAll,
   onExportJson,
+  engineeringExports,
 }: HeaderBarProps) {
   const { lang, setLang, t } = useI18n();
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const show2dToggles = viewMode === '2d' || viewMode === 'split';
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [exportMenuOpen]);
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2 shadow-2xs print:hidden">
@@ -117,7 +143,13 @@ export function HeaderBar({
               </span>
             )}
           </div>
-          <p className="max-w-[260px] truncate text-xs text-slate-500">{plotName}</p>
+          <p className="flex max-w-[280px] items-center gap-1.5 truncate text-xs text-slate-500">
+            <span className="truncate">{plotName}</span>
+            <span className="hidden shrink-0 items-center gap-0.5 text-[10px] font-semibold text-emerald-700 sm:inline-flex">
+              <CheckCircle2 className="h-2.5 w-2.5" />
+              {autoSaveStatus === 'saving' ? t('savingOfflineBadge') : t('savedOfflineBadge')}
+            </span>
+          </p>
         </div>
       </div>
 
@@ -286,15 +318,107 @@ export function HeaderBar({
           <span className="hidden 2xl:inline">API Keys ($0)</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onExportJson}
-          title="Guardar toda la configuración en archivo JSON local"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">JSON</span>
-        </button>
+        {/* Menú unificado Exportar Ingeniería (PDF, DXF, GeoJSON, KML, CSV, ICS, JSON) */}
+        <div ref={exportMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() =>
+              engineeringExports ? setExportMenuOpen((v) => !v) : onExportJson()
+            }
+            title={t('exportEngineering')}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5 text-emerald-700" />
+            <span className="hidden xl:inline">{t('exportEngineering')}</span>
+            {engineeringExports && <ChevronDown className="h-3 w-3 text-slate-400" />}
+          </button>
+
+          {exportMenuOpen && engineeringExports && (
+            <div className="absolute right-0 z-[1250] mt-1.5 w-60 overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-xl">
+              <button
+                type="button"
+                disabled={engineeringExports.isExportingPdf}
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  void engineeringExports.onExportPdf();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-bold text-slate-800 hover:bg-red-50"
+              >
+                <FileText className="h-4 w-4 text-red-600" />
+                <span>
+                  {engineeringExports.isExportingPdf ? t('loading') : t('exportPdfTech')}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  engineeringExports.onExportDxf();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-700 hover:bg-amber-50"
+              >
+                <FileCode2 className="h-4 w-4 text-amber-700" />
+                <span>{t('exportDxfCad')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  engineeringExports.onExportGeoJson();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-700 hover:bg-emerald-50"
+              >
+                <Globe className="h-4 w-4 text-emerald-700" />
+                <span>{t('exportGeoJson')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  engineeringExports.onExportKml();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-700 hover:bg-sky-50"
+              >
+                <MapPin className="h-4 w-4 text-sky-700" />
+                <span>{t('exportKmlEarth')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  engineeringExports.onExportCsv();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-700 hover:bg-teal-50"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-teal-700" />
+                <span>{t('exportCsvTable')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  engineeringExports.onExportIcs();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-700 hover:bg-purple-50"
+              >
+                <Calendar className="h-4 w-4 text-purple-700" />
+                <span>{t('exportIcsCal')}</span>
+              </button>
+              <div className="my-1 h-px bg-slate-200" />
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen(false);
+                  engineeringExports.onExportJson();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                <FileJson className="h-4 w-4 text-amber-600" />
+                <span>{t('exportProjectJson')}</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

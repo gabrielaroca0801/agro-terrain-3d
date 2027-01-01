@@ -75,12 +75,12 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: /^https:\/\/api\.open-meteo\.com\/v1\/elevation.*/i,
+            urlPattern: /^https:\/\/(api|archive-api)\.open-meteo\.com\/v1\/.*/i,
             handler: 'NetworkFirst',
             options: {
-              cacheName: 'agro-dem-elevation-v1',
+              cacheName: 'agro-open-meteo-v1',
               expiration: {
-                maxEntries: 40,
+                maxEntries: 60,
                 maxAgeSeconds: 60 * 60 * 24 * 30,
               },
             },

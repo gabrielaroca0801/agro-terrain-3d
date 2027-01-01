@@ -5,8 +5,21 @@ import './index.css';
 import App from './App';
 import { LanguageProvider } from './i18n';
 
-// Registrar Service Worker para uso offline e instalación PWA en celular Android/iOS
-registerSW({ immediate: true });
+interface CapacitorWindow {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+  };
+}
+
+// Registrar Service Worker para uso offline PWA, evitando interferir cuando corre nativo en Capacitor
+const isCapacitorNative = Boolean(
+  typeof window !== 'undefined' &&
+    (window as unknown as CapacitorWindow).Capacitor?.isNativePlatform?.(),
+);
+
+if (!isCapacitorNative) {
+  registerSW({ immediate: true });
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
