@@ -17,3 +17,7 @@ export {
   type LocalImportUiState,
 } from './LocalElevationImportSection';
 export { ArFieldView } from './ArFieldView';
+export { ClimographSvg } from './ClimographSvg';
+export { ClimateHeaderPill } from './ClimateHeaderPill';
+export { WaterLayersToolbar } from './WaterLayersToolbar';
+export { HydrologyClimateModal } from './HydrologyClimateModal';

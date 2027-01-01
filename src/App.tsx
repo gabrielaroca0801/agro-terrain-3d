@@ -2,15 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiKeysModal,
   ArFieldView,
+  ClimateHeaderPill,
   ControlSidebar,
   CoverageRadarWidget,
   DefineTerrainModal,
   HeaderBar,
+  HydrologyClimateModal,
   PlotCanvas2D,
   PlotManagerModal,
   SatelliteMap2D,
   StakingAndBomView,
   TrellisScene3D,
+  WaterLayersToolbar,
   type LocalImportUiState,
   type SidebarTab,
   type SnapStepM,
@@ -20,12 +23,16 @@ import {
   DEFAULT_SATELLITE_ALIGNMENT,
   DEFAULT_SLOPE_CONFIG,
   DEFAULT_SOLAR_CONFIG,
+  DEFAULT_WATER_LAYERS,
   EMPTY_FIELD_CALIBRATION,
   OpenTopoFetchError,
   SOTARA_DEFAULT_VERTICES,
   SOTARA_PLOT_METADATA,
   adjustEdgeLength,
+  analyzeHydrologyFlow,
   assessRowErosionRisk,
+  buildActiveHydroElevationGrid,
+  buildClimateZoneKey,
   buildDemGridFromLocalGeoTiff,
   buildDemGridFromLocalLidar,
   buildFieldControlPoints,
@@ -37,7 +44,11 @@ import {
   computePolygonMetrics,
   computeSolarPosition,
   createLocalFrame,
+  evaluatePlotCropSuitability,
+  evaluateRowContourAlignment,
   fetchDemGridForPlot,
+  fetchOpenMeteoClimateForLocation,
+  generateContours,
   generateSampleLidarXyzForPlot,
   getActiveLocalLidarData,
   gpsToLocal,
@@ -51,6 +62,7 @@ import {
   resolveElevationSourceId,
   resmoothDemGrid,
   scanCoverageRadar,
+  type ClimateAnalysisData,
   type ElevationSourceId,
   type FieldLevelPoint,
   type GeoBbox,
@@ -69,6 +81,7 @@ import {
   type TerrainObstacle,
   type TerrainSlopeConfig,
   type TriangulationInput,
+  type WaterLayerVisibility,
 } from './geo';
 import {
   DEFAULT_PLANTING_CONFIG,
@@ -260,6 +273,13 @@ export function App() {
   const [radarReport, setRadarReport] = useState<RadarScanReport | null>(null);
   const [radarScanning, setRadarScanning] = useState(false);
   const radarAbortRef = useRef<AbortController | null>(null);
+
+  // Bloque 6: Hidrología, Curvas de Nivel, Clima Histórico y Aptitud Agronómica
+  const [waterLayers, setWaterLayers] = useState<WaterLayerVisibility>(DEFAULT_WATER_LAYERS);
+  const [climateData, setClimateData] = useState<ClimateAnalysisData | null>(null);
+  const [climateLoading, setClimateLoading] = useState(false);
+  const [isHydrologyClimateOpen, setIsHydrologyClimateOpen] = useState(false);
+  const climateAbortRef = useRef<AbortController | null>(null);
   const [fieldProgress, setFieldProgress] = useState<FieldProgressMap>({});
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
@@ -1102,11 +1122,12 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [activeElevationSource, polygonGpsSignature, runElevationFetch]);
 
-  // Limpiar cualquier descarga DEM o radar en curso al desmontar
+  // Limpiar cualquier descarga DEM, radar o clima en curso al desmontar
   useEffect(() => {
     return () => {
       demAbortRef.current?.abort();
       radarAbortRef.current?.abort();
+      climateAbortRef.current?.abort();
     };
   }, []);
 
@@ -1175,6 +1196,106 @@ export function App() {
       radarAbortRef.current?.abort();
     };
   }, [radarZoneKey, triggerRadarScan]);
+
+  // =========================================================================
+  // BLOQUE 6: Motor Hidrológico (memoizado) + Motor Climático Open-Meteo ($0)
+  // =========================================================================
+  const handleChangeWaterLayers = useCallback((patch: Partial<WaterLayerVisibility>) => {
+    setWaterLayers((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  // Grilla hidrológica recalculada SOLO cuando cambia la malla topográfica o el polígono
+  const hydroGrid = useMemo(
+    () =>
+      buildActiveHydroElevationGrid(
+        effectiveLocalPoints,
+        metrics.centroid,
+        frame,
+        resolvedSlopeConfig,
+      ),
+    [effectiveLocalPoints, frame, metrics.centroid, resolvedSlopeConfig],
+  );
+
+  // Curvas de nivel Marching Squares recalculadas SOLO cuando cambia la grilla o el intervalo
+  const contourAnalysis = useMemo(
+    () => generateContours(hydroGrid, waterLayers.contourIntervalM, frame),
+    [frame, hydroGrid, waterLayers.contourIntervalM],
+  );
+
+  // Escorrentía D8, TWI, encharcamiento, zanjas y auditoría por planta (memoizado)
+  const flowAnalysis = useMemo(
+    () => analyzeHydrologyFlow(hydroGrid, plantingLayout.plants, frame),
+    [frame, hydroGrid, plantingLayout.plants],
+  );
+
+  const rowAlignment = useMemo(
+    () => evaluateRowContourAlignment(plantingLayout.resolved.rowAngleDeg, contourAnalysis),
+    [contourAnalysis, plantingLayout.resolved.rowAngleDeg],
+  );
+
+  // Clima Open-Meteo con debounce 900 ms, AbortController y clave redondeada a 2 decimales
+  // (mover sliders, plantas o sombras genera CERO peticiones extra)
+  const climateZoneKey = useMemo(
+    () => buildClimateZoneKey(plotCentroidGps.lat, plotCentroidGps.lng),
+    [plotCentroidGps.lat, plotCentroidGps.lng],
+  );
+
+  const triggerClimateFetch = useCallback(async (forceRefresh = false) => {
+    climateAbortRef.current?.abort();
+    const controller = new AbortController();
+    climateAbortRef.current = controller;
+    setClimateLoading(true);
+    try {
+      const result = await fetchOpenMeteoClimateForLocation(
+        plotCentroidGpsRef.current.lat,
+        plotCentroidGpsRef.current.lng,
+        { signal: controller.signal, forceRefresh },
+      );
+      if (!controller.signal.aborted) {
+        setClimateData(result);
+      }
+    } catch {
+      // Cancelación normal por AbortController
+    } finally {
+      if (climateAbortRef.current === controller) {
+        setClimateLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void triggerClimateFetch(false);
+    }, 900);
+    return () => {
+      window.clearTimeout(timer);
+      climateAbortRef.current?.abort();
+    };
+  }, [climateZoneKey, triggerClimateFetch]);
+
+  const activeDemElevationMsnm =
+    isSatelliteElevationSource(activeElevationSource) && resolvedSlopeConfig.demGrid
+      ? resolvedSlopeConfig.demGrid.refElevationMsnm
+      : null;
+
+  const suitabilityReport = useMemo(
+    () =>
+      evaluatePlotCropSuitability({
+        activeCropProfileId: plantingConfig.cropProfileId,
+        activeCropZoneMode: plantingConfig.cropZoneMode,
+        demElevationMsnm: activeDemElevationMsnm,
+        climate: climateData,
+        waterloggingAreaPct: flowAnalysis.isFlatTerrain ? 0 : flowAnalysis.waterloggingAreaPct,
+      }),
+    [
+      activeDemElevationMsnm,
+      climateData,
+      flowAnalysis.isFlatTerrain,
+      flowAnalysis.waterloggingAreaPct,
+      plantingConfig.cropProfileId,
+      plantingConfig.cropZoneMode,
+    ],
+  );
 
   const isSmallPlot = useMemo(
     () => isSmallPlotForDem(metrics.bounds, metrics.areaM2),
@@ -1676,6 +1797,15 @@ export function App() {
             onRescan={() => void triggerRadarScan(true)}
           />
         }
+        climateSlot={
+          <ClimateHeaderPill
+            climate={climateData}
+            climateLoading={climateLoading}
+            suitability={suitabilityReport}
+            atRiskPlantsCount={flowAnalysis.atRiskPlantIds.length}
+            onClick={() => setIsHydrologyClimateOpen(true)}
+          />
+        }
         onLoadSotaraExample={handleResetAll}
         viewMode={viewMode}
         onChangeViewMode={setViewMode}
@@ -1786,6 +1916,12 @@ export function App() {
             isSunPlaying={isSunPlaying}
             onToggleSunPlaying={() => setIsSunPlaying((v) => !v)}
             isTapeCalibrated={isTapeCalibrated}
+            contourAnalysis={contourAnalysis}
+            flowAnalysis={flowAnalysis}
+            rowAlignment={rowAlignment}
+            waterLayers={waterLayers}
+            onChangeWaterLayers={handleChangeWaterLayers}
+            onOpenHydrologyClimate={() => setIsHydrologyClimateOpen(true)}
           />
 
           <section className="flex min-h-[420px] min-w-0 flex-1 flex-col xl:flex-row">
@@ -1797,8 +1933,8 @@ export function App() {
                     : ''
                 }`}
               >
-                {/* Barra superior del panel 2D: alternar Plano CAD (1m) vs Mapa Satelital sin colisiones */}
-                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5">
+                {/* Barra superior del panel 2D: alternar Plano CAD (1m) vs Mapa Satelital + Capas Agua/Relieve */}
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5">
                   <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px] font-bold">
                     <button
                       type="button"
@@ -1824,7 +1960,17 @@ export function App() {
                     </button>
                   </div>
 
-                  <span className="font-mono-tabular hidden text-[11px] font-semibold text-slate-500 sm:inline">
+                  <WaterLayersToolbar
+                    compact
+                    layers={waterLayers}
+                    onChangeLayers={handleChangeWaterLayers}
+                    contourAnalysis={contourAnalysis}
+                    rowAlignment={rowAlignment}
+                    onAlignRowsToContour={handleAlignRowsToContour}
+                    atRiskPlantsCount={flowAnalysis.atRiskPlantIds.length}
+                  />
+
+                  <span className="font-mono-tabular hidden text-[11px] font-semibold text-slate-500 2xl:inline">
                     {metrics.areaM2.toFixed(1)} m² · {plantingLayout.stats.activeCount} pl. ·{' '}
                     {structure.stats.totalPosts} postes
                   </span>
@@ -1851,6 +1997,9 @@ export function App() {
                       showPlants={showPlants}
                       showCanopies={showCanopies}
                       showStructure={showStructure}
+                      contourAnalysis={contourAnalysis}
+                      flowAnalysis={flowAnalysis}
+                      waterLayers={waterLayers}
                     />
                   ) : (
                     <PlotCanvas2D
@@ -1884,6 +2033,9 @@ export function App() {
                       showStructure={showStructure}
                       snapStepM={snapStepM}
                       fieldProgress={fieldProgress}
+                      contourAnalysis={contourAnalysis}
+                      flowAnalysis={flowAnalysis}
+                      waterLayers={waterLayers}
                     />
                   )}
                 </div>
@@ -1932,6 +2084,12 @@ export function App() {
                   onSelectPost={handleSelectPost}
                   isComputingWorker={isComputing}
                   lastComputeMs={lastComputeMs}
+                  contourAnalysis={contourAnalysis}
+                  flowAnalysis={flowAnalysis}
+                  rowAlignment={rowAlignment}
+                  waterLayers={waterLayers}
+                  onChangeWaterLayers={handleChangeWaterLayers}
+                  onAlignRowsToContour={handleAlignRowsToContour}
                 />
               </div>
             )}
@@ -1973,6 +2131,23 @@ export function App() {
             void runElevationFetch('maptiler-rgb', slopeConfig.demSmoothing ?? 0);
           }
         }}
+      />
+      <HydrologyClimateModal
+        isOpen={isHydrologyClimateOpen}
+        onClose={() => setIsHydrologyClimateOpen(false)}
+        plotName={plotName}
+        centroidGps={plotCentroidGps}
+        contourAnalysis={contourAnalysis}
+        flowAnalysis={flowAnalysis}
+        rowAlignment={rowAlignment}
+        waterLayers={waterLayers}
+        onChangeWaterLayers={handleChangeWaterLayers}
+        onAlignRowsToContour={handleAlignRowsToContour}
+        climate={climateData}
+        climateLoading={climateLoading}
+        onRefreshClimate={() => void triggerClimateFetch(true)}
+        suitability={suitabilityReport}
+        onSelectCropProfile={handleSelectCropProfile}
       />
     </div>
   );

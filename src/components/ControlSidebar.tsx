@@ -15,19 +15,23 @@ import {
 import {
   SOTARA_PLOT_METADATA,
   formatCardinalFromAzimuth,
+  type ContourAnalysisResult,
   type ElevationSourceId,
   type ErosionAssessment,
+  type FlowAnalysisResult,
   type GpsCoord,
   type ObstacleKind,
   type PlotVertex,
   type Point2D,
   type PolygonMetrics,
+  type RowAlignmentStatus,
   type SolarConfig,
   type SolarExposureSummary,
   type SolarPositionResult,
   type TerrainObstacle,
   type TerrainSlopeConfig,
   type TriangulationInput,
+  type WaterLayerVisibility,
 } from '../geo';
 import type { CropProfile, PlantNode, PlantingConfig, PlantingLayoutResult } from '../layout';
 import type { StructureConfig, TrellisStructureSummary } from '../structure';
@@ -99,6 +103,13 @@ interface ControlSidebarProps {
   isSunPlaying: boolean;
   onToggleSunPlaying: () => void;
   isTapeCalibrated: boolean;
+  // Bloque 6: Hidrología y Capas de Agua y Relieve
+  contourAnalysis?: ContourAnalysisResult;
+  flowAnalysis?: FlowAnalysisResult;
+  rowAlignment?: RowAlignmentStatus;
+  waterLayers?: WaterLayerVisibility;
+  onChangeWaterLayers?: (patch: Partial<WaterLayerVisibility>) => void;
+  onOpenHydrologyClimate?: () => void;
 }
 
 type CoordTab = 'local' | 'gps';
@@ -160,6 +171,12 @@ export function ControlSidebar({
   isSunPlaying,
   onToggleSunPlaying,
   isTapeCalibrated,
+  contourAnalysis,
+  flowAnalysis,
+  rowAlignment,
+  waterLayers,
+  onChangeWaterLayers,
+  onOpenHydrologyClimate,
 }: ControlSidebarProps) {
   const { t } = useI18n();
   const [coordTab, setCoordTab] = useState<CoordTab>('local');
@@ -297,6 +314,12 @@ export function ControlSidebar({
             metrics={metrics}
             isTapeCalibrated={isTapeCalibrated}
             onApplyCalibration={onApplyTriangulation}
+            contourAnalysis={contourAnalysis}
+            flowAnalysis={flowAnalysis}
+            rowAlignment={rowAlignment}
+            waterLayers={waterLayers}
+            onChangeWaterLayers={onChangeWaterLayers}
+            onOpenHydrologyClimate={onOpenHydrologyClimate}
           />
         ) : activeTab === 'structure' ? (
           <StructurePanel

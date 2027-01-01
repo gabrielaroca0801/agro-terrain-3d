@@ -5,6 +5,8 @@ import {
   getDownhillVectorLocal,
   getEffectiveSlopeStats,
   getTrueNorthVector,
+  type ContourAnalysisResult,
+  type FlowAnalysisResult,
   type LocalFrame,
   type ObstacleKind,
   type PlotVertex,
@@ -12,6 +14,7 @@ import {
   type PolygonMetrics,
   type TerrainObstacle,
   type TerrainSlopeConfig,
+  type WaterLayerVisibility,
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
 import type { TrellisStructureSummary } from '../structure';
@@ -53,6 +56,10 @@ interface PlotCanvas2DProps {
   showStructure: boolean;
   snapStepM: SnapStepM;
   fieldProgress?: FieldProgressMap;
+  // Capas de Agua y Relieve (Bloque 6)
+  contourAnalysis?: ContourAnalysisResult;
+  flowAnalysis?: FlowAnalysisResult;
+  waterLayers?: WaterLayerVisibility;
 }
 
 interface Camera {
@@ -113,6 +120,9 @@ export function PlotCanvas2D({
   showStructure,
   snapStepM,
   fieldProgress,
+  contourAnalysis,
+  flowAnalysis,
+  waterLayers,
 }: PlotCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -387,6 +397,11 @@ export function PlotCanvas2D({
     [plantingLayout.plants, selectedPlantKey],
   );
 
+  const atRiskPlantSet = useMemo(
+    () => new Set(flowAnalysis?.atRiskPlantSlotKeys ?? []),
+    [flowAnalysis?.atRiskPlantSlotKeys],
+  );
+
   const isClockwise = metrics.signedArea >= 0;
   const canopyRadiusPx = plantingLayout.config.canopyRadiusM * camera.pxPerMeter;
 
@@ -462,6 +477,17 @@ export function PlotCanvas2D({
             orient="auto"
           >
             <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d97706" />
+          </marker>
+          <marker
+            id="arrow-hydro-flow"
+            viewBox="0 0 10 10"
+            refX="7"
+            refY="5"
+            markerWidth="5.5"
+            markerHeight="5.5"
+            orient="auto"
+          >
+            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0284c7" />
           </marker>
         </defs>
 
@@ -605,6 +631,138 @@ export function PlotCanvas2D({
           fill="url(#plot-hatch)"
           className="pointer-events-none"
         />
+
+        {/* CAPAS HIDROLÓGICAS Y DE RELIEVE (Bloque 6): Encharcamiento, Curvas de Nivel y Flujo D8 */}
+        {waterLayers?.showWaterlogging && flowAnalysis && !flowAnalysis.isFlatTerrain && (
+          <g className="pointer-events-none">
+            {flowAnalysis.waterloggingCells.map((cell) => {
+              const ptsAttr = cell.cornersLocal
+                .map((c) => {
+                  const s = worldToScreen(c);
+                  return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                })
+                .join(' ');
+              const fill =
+                cell.risk === 'high'
+                  ? 'rgba(220, 38, 38, 0.32)'
+                  : cell.risk === 'medium'
+                    ? 'rgba(37, 99, 235, 0.28)'
+                    : 'rgba(56, 189, 248, 0.16)';
+              const stroke =
+                cell.risk === 'high'
+                  ? 'rgba(185, 28, 28, 0.55)'
+                  : cell.risk === 'medium'
+                    ? 'rgba(29, 78, 216, 0.4)'
+                    : 'none';
+              return (
+                <polygon
+                  key={cell.id}
+                  points={ptsAttr}
+                  fill={fill}
+                  stroke={stroke}
+                  strokeWidth={cell.risk === 'high' ? 1 : 0.6}
+                />
+              );
+            })}
+
+            {/* Zanjas de drenaje sugeridas (línea punteada azul) */}
+            {flowAnalysis.drainageTrenches.map((trench) => {
+              const ptsAttr = trench.pointsLocal
+                .map((p) => {
+                  const s = worldToScreen(p);
+                  return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                })
+                .join(' ');
+              return (
+                <polyline
+                  key={trench.id}
+                  points={ptsAttr}
+                  fill="none"
+                  stroke="#0369a1"
+                  strokeWidth={2.6}
+                  strokeDasharray="7 4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              );
+            })}
+          </g>
+        )}
+
+        {waterLayers?.showContours && contourAnalysis && !contourAnalysis.isFlatTerrain && (
+          <g className="pointer-events-none">
+            {contourAnalysis.contours.map((ctr, idx) => {
+              const ptsAttr = ctr.points
+                .map((p) => {
+                  const s = worldToScreen({ x: p.x, y: p.y });
+                  return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                })
+                .join(' ');
+              const lbl = worldToScreen({ x: ctr.labelPoint.x, y: ctr.labelPoint.y });
+              const showLabel = ctr.isMajor || idx % 2 === 0;
+              return (
+                <g key={ctr.id}>
+                  <polyline
+                    points={ptsAttr}
+                    fill="none"
+                    stroke={ctr.isMajor ? '#92400e' : '#b45309'}
+                    strokeOpacity={ctr.isMajor ? 0.85 : 0.55}
+                    strokeWidth={ctr.isMajor ? 1.7 : 1.0}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {showLabel && camera.pxPerMeter >= 12 && (
+                    <g transform={`translate(${lbl.x.toFixed(1)}, ${lbl.y.toFixed(1)})`}>
+                      <rect
+                        x={-21}
+                        y={-6.5}
+                        width={42}
+                        height={13}
+                        rx={3}
+                        fill="rgba(255, 251, 235, 0.9)"
+                        stroke="#d97706"
+                        strokeOpacity={0.55}
+                        strokeWidth={0.7}
+                      />
+                      <text
+                        x={0}
+                        y={3}
+                        textAnchor="middle"
+                        className="font-mono-tabular fill-amber-950 text-[8.5px] font-bold"
+                      >
+                        {ctr.label}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        )}
+
+        {waterLayers?.showFlowVectors && flowAnalysis && !flowAnalysis.isFlatTerrain && (
+          <g className="pointer-events-none">
+            {flowAnalysis.flowVectors.map((fv) => {
+              const lenM = 0.85 + fv.intensity * 1.15;
+              const start = worldToScreen({ x: fv.x - fv.dx * lenM * 0.35, y: fv.y - fv.dy * lenM * 0.35 });
+              const end = worldToScreen({ x: fv.x + fv.dx * lenM * 0.65, y: fv.y + fv.dy * lenM * 0.65 });
+              return (
+                <line
+                  key={fv.id}
+                  x1={start.x}
+                  y1={start.y}
+                  x2={end.x}
+                  y2={end.y}
+                  stroke="#0284c7"
+                  strokeOpacity={0.6 + fv.intensity * 0.38}
+                  strokeWidth={1.3 + fv.intensity * 1.1}
+                  strokeLinecap="round"
+                  markerEnd="url(#arrow-hydro-flow)"
+                />
+              );
+            })}
+          </g>
+        )}
 
         {/* Polígono(s) interior(es) de retiro perimetral (turf.buffer negativo — soporta L/U) */}
         {showPlants &&
@@ -851,6 +1009,22 @@ export function PlotCanvas2D({
                       <circle cx={baseSp.x} cy={baseSp.y} r={2.2} fill="#64748b" />
                     </g>
                   )}
+
+                  {/* Halo de alerta radicular / encharcamiento (Bloque 6) */}
+                  {waterLayers?.showWaterlogging &&
+                    plant.active &&
+                    atRiskPlantSet.has(plant.slotKey) && (
+                      <circle
+                        cx={sp.x}
+                        cy={sp.y}
+                        r={12.5}
+                        fill="rgba(239, 68, 68, 0.22)"
+                        stroke="#dc2626"
+                        strokeWidth={2}
+                        strokeDasharray="3 2"
+                        className="pointer-events-none"
+                      />
+                    )}
 
                   {/* Anillo de selección */}
                   {isSelected && (

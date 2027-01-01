@@ -22,11 +22,14 @@ import {
   isSatelliteElevationSource,
   isSmallPlotForDem,
   resolveElevationSourceId,
+  type ContourAnalysisResult,
   type DiagonalChoice,
   type ElevationSourceId,
   type ErosionAssessment,
+  type FlowAnalysisResult,
   type ObstacleKind,
   type PolygonMetrics,
+  type RowAlignmentStatus,
   type SolarConfig,
   type SolarExposureSummary,
   type SolarPositionResult,
@@ -34,8 +37,10 @@ import {
   type TerrainObstacle,
   type TerrainSlopeConfig,
   type TriangulationInput,
+  type WaterLayerVisibility,
 } from '../geo';
 import { useI18n } from '../i18n';
+import { WaterLayersToolbar } from './WaterLayersToolbar';
 
 interface RealismPanelProps {
   // 1. Pendiente, motor DEM multi-fuente y erosión
@@ -70,6 +75,13 @@ interface RealismPanelProps {
   metrics: PolygonMetrics;
   isTapeCalibrated: boolean;
   onApplyCalibration: (input: TriangulationInput) => { ok: boolean; error?: string };
+  // 5. Hidrología y Capas de Agua y Relieve (Bloque 6)
+  contourAnalysis?: ContourAnalysisResult;
+  flowAnalysis?: FlowAnalysisResult;
+  rowAlignment?: RowAlignmentStatus;
+  waterLayers?: WaterLayerVisibility;
+  onChangeWaterLayers?: (patch: Partial<WaterLayerVisibility>) => void;
+  onOpenHydrologyClimate?: () => void;
 }
 
 const OBSTACLE_META: Record<
@@ -122,6 +134,12 @@ export function RealismPanel({
   metrics,
   isTapeCalibrated,
   onApplyCalibration,
+  contourAnalysis,
+  flowAnalysis,
+  rowAlignment,
+  waterLayers,
+  onChangeWaterLayers,
+  onOpenHydrologyClimate,
 }: RealismPanelProps) {
   const { t } = useI18n();
   const [diagChoice, setDiagChoice] = useState<DiagonalChoice>('P1-P3');
@@ -487,6 +505,19 @@ export function RealismPanel({
           </div>
         </div>
       </section>
+
+      {/* 1.5 Capas de Agua y Relieve + Botón Anti-Erosión (Bloque 6) */}
+      {waterLayers && onChangeWaterLayers && contourAnalysis && rowAlignment && (
+        <WaterLayersToolbar
+          layers={waterLayers}
+          onChangeLayers={onChangeWaterLayers}
+          contourAnalysis={contourAnalysis}
+          rowAlignment={rowAlignment}
+          onAlignRowsToContour={onAlignRowsToContour}
+          atRiskPlantsCount={flowAnalysis?.atRiskPlantIds.length ?? 0}
+          onOpenFullPanel={onOpenHydrologyClimate}
+        />
+      )}
 
       {/* 2. Obstáculos reales (árboles, piedras, zonas húmedas) */}
       <section className="rounded-xl border border-slate-200 bg-white p-3.5">

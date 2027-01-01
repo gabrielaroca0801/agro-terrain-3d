@@ -46,6 +46,8 @@ import {
   serializePolygonToKml,
   shiftGpsByMeters,
   unshiftGpsByMeters,
+  type ContourAnalysisResult,
+  type FlowAnalysisResult,
   type GpsCoord,
   type LocalFrame,
   type MapBaseLayerId,
@@ -55,6 +57,7 @@ import {
   type SatelliteAlignmentOffset,
   type SatelliteImageryId,
   type TerrainObstacle,
+  type WaterLayerVisibility,
 } from '../geo';
 import type { PlantingLayoutResult } from '../layout';
 import type { TrellisStructureSummary } from '../structure';
@@ -78,6 +81,9 @@ interface SatelliteMap2DProps {
   showPlants: boolean;
   showCanopies: boolean;
   showStructure: boolean;
+  contourAnalysis?: ContourAnalysisResult;
+  flowAnalysis?: FlowAnalysisResult;
+  waterLayers?: WaterLayerVisibility;
 }
 
 function clampOffset(v: number): number {
@@ -217,6 +223,9 @@ export function SatelliteMap2D({
   showPlants,
   showCanopies,
   showStructure,
+  contourAnalysis,
+  flowAnalysis,
+  waterLayers,
 }: SatelliteMap2DProps) {
   const [baseLayerId, setBaseLayerId] = useState<MapBaseLayerId>(activeSatelliteId);
   const [sentinelUseFallback2024, setSentinelUseFallback2024] = useState(false);
@@ -424,6 +433,11 @@ export function SatelliteMap2D({
     [plantingLayout.insetPolygons, toDisplayLatLng],
   );
 
+  const atRiskPlantSet = useMemo(
+    () => new Set(flowAnalysis?.atRiskPlantSlotKeys ?? []),
+    [flowAnalysis?.atRiskPlantSlotKeys],
+  );
+
   const initialCenter = useMemo<[number, number]>(() => {
     const c = shiftGpsByMeters(localToGps(metrics.centroid, frame), satAlignment, frame);
     return [c.lat, c.lng];
@@ -528,6 +542,117 @@ export function SatelliteMap2D({
               }}
             />
           ) : null,
+        )}
+
+        {/* CAPAS HIDROLÓGICAS EN LEAFLET (Bloque 6): Encharcamiento, Curvas y Flujo D8 */}
+        {waterLayers?.showWaterlogging && flowAnalysis && !flowAnalysis.isFlatTerrain && (
+          <>
+            {flowAnalysis.waterloggingCells.map((cell) => {
+              const color =
+                cell.risk === 'high' ? '#ef4444' : cell.risk === 'medium' ? '#2563eb' : '#38bdf8';
+              return (
+                <Polygon
+                  key={`sat-${cell.id}`}
+                  positions={cell.cornersLocal.map((pt) => toDisplayLatLng(pt))}
+                  pathOptions={{
+                    color,
+                    weight: cell.risk === 'high' ? 1 : 0,
+                    opacity: overlayOpacity * 0.65,
+                    fillColor: color,
+                    fillOpacity:
+                      overlayOpacity *
+                      (cell.risk === 'high' ? 0.42 : cell.risk === 'medium' ? 0.34 : 0.2),
+                  }}
+                />
+              );
+            })}
+            {flowAnalysis.drainageTrenches.map((trench) => (
+              <Polyline
+                key={`sat-${trench.id}`}
+                positions={trench.pointsLocal.map((pt) => toDisplayLatLng(pt))}
+                pathOptions={{
+                  color: '#38bdf8',
+                  weight: 3,
+                  dashArray: '7 5',
+                  opacity: overlayOpacity,
+                }}
+              >
+                <Tooltip sticky>
+                  <span className="font-mono text-[11px] font-bold">
+                    Zanja de drenaje sugerida ({trench.lengthM.toFixed(1)} m)
+                  </span>
+                </Tooltip>
+              </Polyline>
+            ))}
+          </>
+        )}
+
+        {waterLayers?.showContours && contourAnalysis && !contourAnalysis.isFlatTerrain && (
+          <>
+            {contourAnalysis.contours.map((ctr) => (
+              <Polyline
+                key={`sat-${ctr.id}`}
+                positions={ctr.points.map((pt) => toDisplayLatLng({ x: pt.x, y: pt.y }))}
+                pathOptions={{
+                  color: ctr.isMajor ? '#f59e0b' : '#fcd34d',
+                  weight: ctr.isMajor ? 2.1 : 1.2,
+                  opacity: overlayOpacity * (ctr.isMajor ? 0.95 : 0.72),
+                }}
+              >
+                <Tooltip sticky>
+                  <span className="font-mono text-[10.5px] font-bold">Cota {ctr.label}</span>
+                </Tooltip>
+              </Polyline>
+            ))}
+          </>
+        )}
+
+        {waterLayers?.showFlowVectors && flowAnalysis && !flowAnalysis.isFlatTerrain && (
+          <>
+            {flowAnalysis.flowVectors.map((fv) => {
+              const lenM = 0.9 + fv.intensity * 1.1;
+              const startPt: Point2D = {
+                x: fv.x - fv.dx * lenM * 0.35,
+                y: fv.y - fv.dy * lenM * 0.35,
+              };
+              const tipPt: Point2D = {
+                x: fv.x + fv.dx * lenM * 0.65,
+                y: fv.y + fv.dy * lenM * 0.65,
+              };
+              const headLen = Math.min(0.45, lenM * 0.35);
+              const px = -fv.dy;
+              const py = fv.dx;
+              const leftWing: Point2D = {
+                x: tipPt.x - fv.dx * headLen + px * headLen * 0.55,
+                y: tipPt.y - fv.dy * headLen + py * headLen * 0.55,
+              };
+              const rightWing: Point2D = {
+                x: tipPt.x - fv.dx * headLen - px * headLen * 0.55,
+                y: tipPt.y - fv.dy * headLen - py * headLen * 0.55,
+              };
+              const tipLL = toDisplayLatLng(tipPt);
+              return (
+                <Fragment key={`sat-${fv.id}`}>
+                  <Polyline
+                    positions={[toDisplayLatLng(startPt), tipLL]}
+                    pathOptions={{
+                      color: '#38bdf8',
+                      weight: 2,
+                      opacity: overlayOpacity * 0.95,
+                    }}
+                  />
+                  <Polyline
+                    positions={[toDisplayLatLng(leftWing), tipLL, toDisplayLatLng(rightWing)]}
+                    pathOptions={{
+                      color: '#0ea5e9',
+                      weight: 2,
+                      opacity: overlayOpacity * 0.95,
+                    }}
+                  />
+                </Fragment>
+              );
+            })}
+          </>
         )}
 
         {/* Obstáculos reales (árboles, piedras, zonas húmedas) */}
@@ -639,6 +764,20 @@ export function SatelliteMap2D({
 
               return (
                 <Fragment key={plant.slotKey}>
+                  {waterLayers?.showWaterlogging && atRiskPlantSet.has(plant.slotKey) && (
+                    <Circle
+                      center={center}
+                      radius={Math.max(0.65, plantingLayout.config.canopyRadiusM * 0.6)}
+                      pathOptions={{
+                        color: '#ef4444',
+                        weight: 2,
+                        dashArray: '4 3',
+                        opacity: overlayOpacity,
+                        fillColor: '#ef4444',
+                        fillOpacity: overlayOpacity * 0.28,
+                      }}
+                    />
+                  )}
                   {showCanopies && (
                     <Circle
                       center={center}

@@ -46,13 +46,16 @@ import {
   localToGps,
   resolveElevationSourceId,
   shiftGpsByMeters,
+  type ContourAnalysisResult,
   type ElevationSourceId,
   type FieldLevelPoint,
+  type FlowAnalysisResult,
   type LocalFrame,
   type OpenTopoDatasetType,
   type PlotVertex,
   type Point2D,
   type PolygonMetrics,
+  type RowAlignmentStatus,
   type SatelliteAlignmentOffset,
   type SatelliteImageryId,
   type SolarConfig,
@@ -60,6 +63,7 @@ import {
   type StitchedSatelliteTexture,
   type TerrainObstacle,
   type TerrainSlopeConfig,
+  type WaterLayerVisibility,
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
 import type {
@@ -73,6 +77,7 @@ import {
   LocalElevationImportSection,
   type LocalImportUiState,
 } from './LocalElevationImportSection';
+import { WaterLayersToolbar } from './WaterLayersToolbar';
 
 export type CameraMode3D = 'orbit' | 'walk';
 export type LodTier = 'high' | 'medium' | 'low';
@@ -126,6 +131,13 @@ interface TrellisScene3DProps {
   onSelectPost: (postId: string | null) => void;
   isComputingWorker?: boolean;
   lastComputeMs?: number;
+  // Capas de Agua y Relieve (Bloque 6)
+  contourAnalysis?: ContourAnalysisResult;
+  flowAnalysis?: FlowAnalysisResult;
+  rowAlignment?: RowAlignmentStatus;
+  waterLayers?: WaterLayerVisibility;
+  onChangeWaterLayers?: (patch: Partial<WaterLayerVisibility>) => void;
+  onAlignRowsToContour?: (recommendedAngleDeg: number) => void;
 }
 
 function getLodTier(activePlantCount: number): LodTier {
@@ -982,6 +994,208 @@ function ObstacleMesh3D({
   );
 }
 
+/**
+ * Capa 3D memoizada de Hidrología y Relieve (Bloque 6):
+ * - Curvas de nivel en 1 solo THREE.LineSegments.
+ * - Flechas de escorrentía D8 en 1 solo THREE.LineSegments.
+ * - Mapa de calor de encharcamiento en 1 solo BufferGeometry con colores por vértice + zanjas + halos en plantas afectadas.
+ * Nunca recalcula por frame y libera geometrías/materiales con .dispose().
+ */
+function HydrologyLayer3D({
+  contourAnalysis,
+  flowAnalysis,
+  waterLayers,
+  getGroundYAt,
+}: {
+  contourAnalysis?: ContourAnalysisResult;
+  flowAnalysis?: FlowAnalysisResult;
+  waterLayers?: WaterLayerVisibility;
+  getGroundYAt: (p: Point2D) => number;
+}) {
+  // 1. Curvas de nivel (LineSegments)
+  const contoursGeo = useMemo(() => {
+    if (!waterLayers?.showContours || !contourAnalysis || contourAnalysis.isFlatTerrain) {
+      return null;
+    }
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const majorCol = new THREE.Color('#f59e0b');
+    const minorCol = new THREE.Color('#fde68a');
+
+    for (const ctr of contourAnalysis.contours) {
+      const col = ctr.isMajor ? majorCol : minorCol;
+      for (let i = 0; i < ctr.points.length - 1; i++) {
+        const a = ctr.points[i];
+        const b = ctr.points[i + 1];
+        positions.push(a.x, a.relativeY + 0.04, a.z, b.x, b.relativeY + 0.04, b.z);
+        colors.push(col.r, col.g, col.b, col.r, col.g, col.b);
+      }
+    }
+    if (positions.length === 0) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    return g;
+  }, [contourAnalysis, waterLayers?.showContours]);
+
+  // 2. Vectores de escorrentía D8 (flechas celestes en LineSegments)
+  const flowGeo = useMemo(() => {
+    if (!waterLayers?.showFlowVectors || !flowAnalysis || flowAnalysis.isFlatTerrain) {
+      return null;
+    }
+    const positions: number[] = [];
+    for (const fv of flowAnalysis.flowVectors) {
+      const lenM = 0.85 + fv.intensity * 1.1;
+      const sx = fv.x - fv.dx * lenM * 0.35;
+      const sz = fv.y - fv.dy * lenM * 0.35;
+      const tx = fv.x + fv.dx * lenM * 0.65;
+      const tz = fv.y + fv.dy * lenM * 0.65;
+      const sy = getGroundYAt({ x: sx, y: sz }) + 0.07;
+      const ty = getGroundYAt({ x: tx, y: tz }) + 0.07;
+
+      // Eje de la flecha
+      positions.push(sx, sy, sz, tx, ty, tz);
+
+      // Punta de flecha (2 alas)
+      const headLen = Math.min(0.42, lenM * 0.34);
+      const px = -fv.dy;
+      const pz = fv.dx;
+      const lx = tx - fv.dx * headLen + px * headLen * 0.5;
+      const lz = tz - fv.dy * headLen + pz * headLen * 0.5;
+      const rx = tx - fv.dx * headLen - px * headLen * 0.5;
+      const rz = tz - fv.dy * headLen - pz * headLen * 0.5;
+      const ly = getGroundYAt({ x: lx, y: lz }) + 0.07;
+      const ry = getGroundYAt({ x: rx, y: rz }) + 0.07;
+      positions.push(tx, ty, tz, lx, ly, lz, tx, ty, tz, rx, ry, rz);
+    }
+    if (positions.length === 0) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    return g;
+  }, [flowAnalysis, getGroundYAt, waterLayers?.showFlowVectors]);
+
+  // 3. Celdas de encharcamiento + zanjas sugeridas + halos de alerta en plantas afectadas
+  const { heatGeo, trenchGeo, plantHalosGeo } = useMemo(() => {
+    if (!waterLayers?.showWaterlogging || !flowAnalysis || flowAnalysis.isFlatTerrain) {
+      return { heatGeo: null, trenchGeo: null, plantHalosGeo: null };
+    }
+
+    // Quads de calor de encharcamiento (2 triángulos por celda)
+    const hPos: number[] = [];
+    const hCol: number[] = [];
+    const highCol = new THREE.Color('#ef4444');
+    const medCol = new THREE.Color('#2563eb');
+    const lowCol = new THREE.Color('#38bdf8');
+
+    for (const cell of flowAnalysis.waterloggingCells) {
+      const col = cell.risk === 'high' ? highCol : cell.risk === 'medium' ? medCol : lowCol;
+      const [c0, c1, c2, c3] = cell.cornersLocal;
+      const y0 = getGroundYAt(c0) + 0.03;
+      const y1 = getGroundYAt(c1) + 0.03;
+      const y2 = getGroundYAt(c2) + 0.03;
+      const y3 = getGroundYAt(c3) + 0.03;
+
+      hPos.push(
+        c0.x, y0, c0.y, c2.x, y2, c2.y, c1.x, y1, c1.y,
+        c0.x, y0, c0.y, c3.x, y3, c3.y, c2.x, y2, c2.y,
+      );
+      for (let k = 0; k < 6; k++) hCol.push(col.r, col.g, col.b);
+    }
+
+    let hGeo: THREE.BufferGeometry | null = null;
+    if (hPos.length > 0) {
+      hGeo = new THREE.BufferGeometry();
+      hGeo.setAttribute('position', new THREE.Float32BufferAttribute(hPos, 3));
+      hGeo.setAttribute('color', new THREE.Float32BufferAttribute(hCol, 3));
+      hGeo.computeVertexNormals();
+    }
+
+    // Zanjas de drenaje sugeridas (segmentos punteados alternados en 3D)
+    const tPos: number[] = [];
+    for (const trench of flowAnalysis.drainageTrenches) {
+      for (let i = 0; i < trench.points3D.length - 1; i++) {
+        const a = trench.points3D[i];
+        const b = trench.points3D[i + 1];
+        // Subdividir en 2 micro-guiones para efecto punteado limpio
+        const mx = a.x + (b.x - a.x) * 0.65;
+        const my = a.y + (b.y - a.y) * 0.65;
+        const mz = a.z + (b.z - a.z) * 0.65;
+        tPos.push(a.x, a.y + 0.03, a.z, mx, my + 0.03, mz);
+      }
+    }
+    let trGeo: THREE.BufferGeometry | null = null;
+    if (tPos.length > 0) {
+      trGeo = new THREE.BufferGeometry();
+      trGeo.setAttribute('position', new THREE.Float32BufferAttribute(tPos, 3));
+    }
+
+    // Halos rojos de alerta alrededor de plantas en riesgo radicular
+    const rPos: number[] = [];
+    const ringSegs = 14;
+    const radius = 0.68;
+    for (const pr of flowAnalysis.plantRisks) {
+      const gy = getGroundYAt(pr.pos) + 0.07;
+      for (let s = 0; s < ringSegs; s++) {
+        const a0 = (s / ringSegs) * Math.PI * 2;
+        const a1 = ((s + 1) / ringSegs) * Math.PI * 2;
+        rPos.push(
+          pr.pos.x + Math.cos(a0) * radius, gy, pr.pos.y + Math.sin(a0) * radius,
+          pr.pos.x + Math.cos(a1) * radius, gy, pr.pos.y + Math.sin(a1) * radius,
+        );
+      }
+    }
+    let pGeo: THREE.BufferGeometry | null = null;
+    if (rPos.length > 0) {
+      pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+    }
+
+    return { heatGeo: hGeo, trenchGeo: trGeo, plantHalosGeo: pGeo };
+  }, [flowAnalysis, getGroundYAt, waterLayers?.showWaterlogging]);
+
+  useEffect(() => () => contoursGeo?.dispose(), [contoursGeo]);
+  useEffect(() => () => flowGeo?.dispose(), [flowGeo]);
+  useEffect(() => () => heatGeo?.dispose(), [heatGeo]);
+  useEffect(() => () => trenchGeo?.dispose(), [trenchGeo]);
+  useEffect(() => () => plantHalosGeo?.dispose(), [plantHalosGeo]);
+
+  return (
+    <group>
+      {contoursGeo && (
+        <lineSegments geometry={contoursGeo}>
+          <lineBasicMaterial vertexColors transparent opacity={0.92} />
+        </lineSegments>
+      )}
+      {flowGeo && (
+        <lineSegments geometry={flowGeo}>
+          <lineBasicMaterial color="#38bdf8" transparent opacity={0.92} />
+        </lineSegments>
+      )}
+      {heatGeo && (
+        <mesh geometry={heatGeo}>
+          <meshBasicMaterial
+            vertexColors
+            transparent
+            opacity={0.44}
+            side={THREE.DoubleSide}
+            depthWrite={false}
+          />
+        </mesh>
+      )}
+      {trenchGeo && (
+        <lineSegments geometry={trenchGeo}>
+          <lineBasicMaterial color="#0284c7" transparent opacity={0.95} />
+        </lineSegments>
+      )}
+      {plantHalosGeo && (
+        <lineSegments geometry={plantHalosGeo}>
+          <lineBasicMaterial color="#ef4444" transparent opacity={0.95} />
+        </lineSegments>
+      )}
+    </group>
+  );
+}
+
 function FirstPersonAisleController({
   aisleStart,
   aisleEnd,
@@ -1160,6 +1374,12 @@ export function TrellisScene3D({
   onSelectPost,
   isComputingWorker = false,
   lastComputeMs = 0,
+  contourAnalysis,
+  flowAnalysis,
+  rowAlignment,
+  waterLayers,
+  onChangeWaterLayers,
+  onAlignRowsToContour,
 }: TrellisScene3DProps) {
   const { t } = useI18n();
   const [cameraMode, setCameraMode] = useState<CameraMode3D>('orbit');
@@ -1396,6 +1616,14 @@ export function TrellisScene3D({
           enableShadows={enableShadows}
         />
 
+        {/* Capas hidrológicas 3D (Curvas de nivel, Escorrentía D8, Encharcamiento y Zanjas) */}
+        <HydrologyLayer3D
+          contourAnalysis={contourAnalysis}
+          flowAnalysis={flowAnalysis}
+          waterLayers={waterLayers}
+          getGroundYAt={getGroundYAt}
+        />
+
         {/* Obstáculos reales en 3D */}
         {obstacles.map((obs) => (
           <ObstacleMesh3D
@@ -1584,6 +1812,25 @@ export function TrellisScene3D({
             <span className="text-slate-400">{perfStats.geometries} geom</span>
           </div>
         )}
+
+        {/* Toggles compactos de Capas de Agua y Relieve en 3D */}
+        {waterLayers &&
+          onChangeWaterLayers &&
+          contourAnalysis &&
+          rowAlignment &&
+          onAlignRowsToContour && (
+            <div className="rounded-xl border border-sky-200/90 bg-white/94 px-2 py-1 shadow-xs backdrop-blur-xs">
+              <WaterLayersToolbar
+                compact
+                layers={waterLayers}
+                onChangeLayers={onChangeWaterLayers}
+                contourAnalysis={contourAnalysis}
+                rowAlignment={rowAlignment}
+                onAlignRowsToContour={onAlignRowsToContour}
+                atRiskPlantsCount={flowAnalysis?.atRiskPlantIds.length ?? 0}
+              />
+            </div>
+          )}
 
         {/* Selector de fuente satelital 3D (Esri HD | MapTiler HD | Sentinel-2 2025) */}
         {useSatelliteTexture && (

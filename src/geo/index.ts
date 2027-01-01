@@ -11,3 +11,5 @@ export * from './radar/backgroundRadar';
 export * from './satelliteTiles';
 export * from './turfEngine';
 export * from './parsers';
+export * from './hydrology';
+export * from './climate';
