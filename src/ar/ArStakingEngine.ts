@@ -20,6 +20,13 @@ import {
   type NearestTargetGuide,
   type Vec3,
 } from './arMath';
+import { DEFAULT_CAMERA_HEIGHT_M, clampCameraHeightMeters } from './fieldCalibration';
+import {
+  LowPassOrientationFilter,
+  type ArTrackingBackend,
+  type ArTrackingPose,
+  type ArTrackingQuality,
+} from './trackingBridge';
 
 export type ArEngineMode = 'webxr' | 'camera-sensors' | 'simulator';
 
@@ -60,6 +67,12 @@ export interface ArFrameTelemetry {
   reticleMode: 'hit-test' | 'fallback-2m' | 'simulator' | 'none';
   reticlePos: Vec3;
   cameraPos: Vec3;
+  /** Inclinación vertical en grados (+ arriba, - abajo) para el clinómetro en vivo */
+  pitchDeg: number;
+  /** Rumbo horizontal en grados [0..360) */
+  headingDeg: number;
+  trackingBackend: ArTrackingBackend;
+  trackingQuality: ArTrackingQuality;
   nearestGuide: NearestTargetGuide | null;
   fps: number;
   sensorActive: boolean;
@@ -164,13 +177,18 @@ export class ArStakingEngine {
   private onSessionEndCb: (() => void) | null = null;
   private loggedFirstLoopFrame = false;
 
-  // Estado Modo 2: Cámara Live + Sensores (Giroscopio / Brújula)
-  private sensorPos = new THREE.Vector3(0, 1.55, 0);
+  // Estado Modo 2: Cámara Live + Sensores (Giroscopio / Brújula suavizado con filtro pasa-bajos)
+  private cameraHeightMeters = DEFAULT_CAMERA_HEIGHT_M;
+  private sensorPos = new THREE.Vector3(0, DEFAULT_CAMERA_HEIGHT_M, 0);
+  private sensorFloorY = 0;
   private sensorHeadingOffsetDeg = 0;
   private hasDeviceOrientation = false;
+  private orientationFilter = new LowPassOrientationFilter(0.22);
   private deviceEuler = { alpha: 0, beta: Math.PI / 2, gamma: 0 };
   private manualSensorYaw = 0;
   private manualSensorPitch = -0.15;
+  private lastPitchDeg = 0;
+  private lastHeadingDeg = 0;
 
   // Estado Modo 3: Simulador AR (1ª persona 1.60 m, sin pointerLock)
   private simPos = new THREE.Vector3(-1.2, 1.6, 2.2);
@@ -203,7 +221,7 @@ export class ArStakingEngine {
     filter: 'all',
     hideDone: false,
     showGhostStructure: true,
-    followTerrainElevation: false,
+    followTerrainElevation: true,
     anchor: null,
     pendingP1Pos: null,
   };
@@ -368,15 +386,14 @@ export class ArStakingEngine {
     this.boundDeviceOrientation = (e: DeviceOrientationEvent) => {
       if (e.alpha === null && e.beta === null && e.gamma === null) return;
       const deg = Math.PI / 180;
-      // En iOS Safari existe webkitCompassHeading; en Android usamos alpha estándar
       const alphaDeg = typeof e.alpha === 'number' ? e.alpha : 0;
       const betaDeg = typeof e.beta === 'number' ? e.beta : 90;
       const gammaDeg = typeof e.gamma === 'number' ? e.gamma : 0;
-      this.deviceEuler = {
-        alpha: alphaDeg * deg,
-        beta: betaDeg * deg,
-        gamma: gammaDeg * deg,
-      };
+      this.deviceEuler = this.orientationFilter.update(
+        alphaDeg * deg,
+        betaDeg * deg,
+        gammaDeg * deg,
+      );
       this.hasDeviceOrientation = true;
     };
 
@@ -486,7 +503,7 @@ export class ArStakingEngine {
    * MODO 2: Cámara Live (<video> detrás) + Sensores de orientación (Giroscopio / Brújula).
    * Funciona en cualquier celular Android/iPhone sin ARCore ni WebXR.
    */
-  public startCameraSensorsMode(initialStandPos: Vec3 = { x: 0, y: 1.55, z: 0 }): void {
+  public startCameraSensorsMode(initialStandPos: Vec3 = { x: 0, y: DEFAULT_CAMERA_HEIGHT_M, z: 0 }): void {
     this.mode = 'camera-sensors';
     this.loggedFirstLoopFrame = false;
     this.simulatorEnvGroup.visible = false;
@@ -494,13 +511,15 @@ export class ArStakingEngine {
     this.scene.background = null;
     this.renderer.setClearColor(0x000000, 0);
 
+    this.orientationFilter.reset();
+    this.sensorFloorY = initialStandPos.y - this.cameraHeightMeters;
     this.sensorPos.set(initialStandPos.x, initialStandPos.y, initialStandPos.z);
     this.hasDeviceOrientation = false;
     this.manualSensorYaw = 0;
     this.manualSensorPitch = -0.15;
 
     window.addEventListener('deviceorientation', this.boundDeviceOrientation, true);
-    this.callbacks.onLog?.('Sensores activos (Cámara Live)');
+    this.callbacks.onLog?.('Sensores 3DoF activos con filtro pasa-bajos');
 
     this.lastFrameTime = performance.now();
     this.fpsLastSample = performance.now();
@@ -510,8 +529,22 @@ export class ArStakingEngine {
     });
   }
 
+  public setCameraHeightMeters(heightMeters: number): void {
+    this.cameraHeightMeters = clampCameraHeightMeters(heightMeters);
+    this.sensorPos.y = this.sensorFloorY + this.cameraHeightMeters;
+    this.simPos.y = this.cameraHeightMeters;
+  }
+
+  public recenterFloorHeight(cameraHeightMeters: number, groundY = 0): void {
+    this.cameraHeightMeters = clampCameraHeightMeters(cameraHeightMeters);
+    this.sensorFloorY = groundY;
+    this.sensorPos.y = groundY + this.cameraHeightMeters;
+    this.simPos.y = groundY + this.cameraHeightMeters;
+  }
+
   public setCameraSensorPosition(localX: number, localZ: number, terrainY = 0): void {
-    this.sensorPos.set(localX, terrainY + 1.55, localZ);
+    this.sensorFloorY = terrainY;
+    this.sensorPos.set(localX, terrainY + this.cameraHeightMeters, localZ);
   }
 
   public stepCameraSensorPosition(dx: number, dz: number): void {
@@ -521,6 +554,27 @@ export class ArStakingEngine {
 
   public setCameraSensorHeadingOffset(deg: number): void {
     this.sensorHeadingOffsetDeg = deg;
+  }
+
+  public getTrackingPose(): ArTrackingPose {
+    const q = this.camera.quaternion;
+    return {
+      position: { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
+      quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
+      pitchDeg: this.lastPitchDeg,
+      headingDeg: this.lastHeadingDeg,
+      isWorldLocked: this.mode === 'webxr' || this.mode === 'simulator',
+      trackingQuality:
+        this.mode === 'webxr'
+          ? this.reticleMode === 'hit-test'
+            ? 'good'
+            : 'limited'
+          : this.mode === 'camera-sensors'
+            ? this.hasDeviceOrientation
+              ? 'good'
+              : 'limited'
+            : 'good',
+    };
   }
 
   /**
@@ -812,8 +866,9 @@ export class ArStakingEngine {
     const dt = Math.min(0.1, Math.max(0, (time - this.lastFrameTime) / 1000));
     this.lastFrameTime = time;
 
-    let camPos: Vec3 = { x: 0, y: 1.6, z: 0 };
+    let camPos: Vec3 = { x: 0, y: this.cameraHeightMeters, z: 0 };
     let camForwardXZ = { x: 0, z: -1 };
+    let lookDirY = 0;
 
     if (this.mode === 'webxr') {
       const xrCam = this.renderer.xr.getCamera();
@@ -822,6 +877,7 @@ export class ArStakingEngine {
       xrCam.getWorldPosition(wp);
       xrCam.getWorldDirection(wd);
       camPos = { x: wp.x, y: wp.y, z: wp.z };
+      lookDirY = wd.y;
       const horizLen = Math.hypot(wd.x, wd.z) || 1;
       camForwardXZ = { x: wd.x / horizLen, z: wd.z / horizLen };
 
@@ -861,7 +917,7 @@ export class ArStakingEngine {
         const floorY =
           this.sceneData.anchor?.origin.y ??
           this.sceneData.pendingP1Pos?.y ??
-          camPos.y - 1.5;
+          camPos.y - this.cameraHeightMeters;
         this.reticleValid = true;
         this.reticleMode = 'fallback-2m';
         this.reticlePos = {
@@ -912,6 +968,7 @@ export class ArStakingEngine {
 
       const wd = new THREE.Vector3();
       this.camera.getWorldDirection(wd);
+      lookDirY = wd.y;
       camPos = { x: this.sensorPos.x, y: this.sensorPos.y, z: this.sensorPos.z };
       const horizLen = Math.hypot(wd.x, wd.z) || 1;
       camForwardXZ = { x: wd.x / horizLen, z: wd.z / horizLen };
@@ -946,6 +1003,7 @@ export class ArStakingEngine {
       camForwardXZ = { x: fx, z: fz };
 
       const rayDir = new THREE.Vector3(0, 0, -1).applyEuler(this.camera.rotation);
+      lookDirY = rayDir.y;
       if (rayDir.y < -0.04) {
         const tHit = Math.min(24, -this.simPos.y / rayDir.y);
         this.reticlePos = {
@@ -1016,14 +1074,44 @@ export class ArStakingEngine {
 
     this.renderer.render(this.scene, this.camera);
 
+    // Calcular pitch (grados, + arriba / - abajo) y rumbo [0..360) para clinómetro en vivo
+    const clampedSin = Math.max(-1, Math.min(1, lookDirY));
+    this.lastPitchDeg = Number(
+      Math.max(-75, Math.min(75, (Math.asin(clampedSin) * 180) / Math.PI)).toFixed(1),
+    );
+    this.lastHeadingDeg = Number(
+      (((Math.atan2(camForwardXZ.x, -camForwardXZ.z) * 180) / Math.PI + 360) % 360).toFixed(1),
+    );
+
     // Emitir telemetría al HUD a ~10 Hz
     if (time - this.lastTelemetryEmit >= 100) {
       this.lastTelemetryEmit = time;
+      const trackingBackend: ArTrackingBackend =
+        this.mode === 'webxr'
+          ? 'webxr'
+          : this.mode === 'camera-sensors'
+            ? 'sensors-gps'
+            : 'simulator';
+      const trackingQuality: ArTrackingQuality =
+        this.mode === 'webxr'
+          ? this.reticleMode === 'hit-test'
+            ? 'good'
+            : 'limited'
+          : this.mode === 'camera-sensors'
+            ? this.hasDeviceOrientation
+              ? 'good'
+              : 'limited'
+            : 'good';
+
       this.callbacks.onTelemetry({
         reticleValid: this.reticleValid,
         reticleMode: this.reticleMode,
         reticlePos: { ...this.reticlePos },
         cameraPos: camPos,
+        pitchDeg: this.lastPitchDeg,
+        headingDeg: this.lastHeadingDeg,
+        trackingBackend,
+        trackingQuality,
         nearestGuide,
         fps: this.currentFps,
         sensorActive: this.hasDeviceOrientation,

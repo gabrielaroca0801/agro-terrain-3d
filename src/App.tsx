@@ -2425,6 +2425,40 @@ export function App() {
     structure.stats.totalPosts,
   ]);
 
+  const handleApplyArCapturedPolygon = useCallback(
+    (
+      seeds: GpsVertexSeed[],
+      vertexElevationsM: Record<string, number>,
+      nextName: string,
+    ) => {
+      handleApplyCustomTerrain(seeds, nextName);
+      setSlopeConfig((prev) => ({
+        ...prev,
+        mode: 'manual',
+        sourceId: 'manual',
+        manualSubMode: 'field',
+        demGrid: null,
+        fieldCalibration: {
+          vertexElevationsM: { ...vertexElevationsM },
+          internalPoints: [],
+        },
+      }));
+    },
+    [handleApplyCustomTerrain],
+  );
+
+  const handleApplyArMeasuredSlope = useCallback((slopeDeg: number, fallAzimuthDeg: number) => {
+    setSlopeConfig((prev) => ({
+      ...prev,
+      mode: 'manual',
+      sourceId: 'manual',
+      manualSubMode: 'global',
+      slopeDeg,
+      fallAzimuthDeg,
+      demGrid: null,
+    }));
+  }, []);
+
   const engineeringExports = useMemo<EngineeringExportHandlers>(
     () => ({
       onExportPdf: handleExportPdfReport,
@@ -2563,7 +2597,11 @@ export function App() {
               slopeConfig={resolvedSlopeConfig}
               fieldProgress={fieldProgress}
               onSetFieldWorkStatus={(id, status) => handleSetFieldWorkStatus(id, status)}
-              onExitArView={() => setViewMode('split')}
+              onApplyCapturedPolygon={handleApplyArCapturedPolygon}
+              onApplyMeasuredSlope={handleApplyArMeasuredSlope}
+              onExitArView={() =>
+                setViewMode(typeof window !== 'undefined' && window.innerWidth < 768 ? '2d' : 'split')
+              }
             />
           </Suspense>
         </main>
