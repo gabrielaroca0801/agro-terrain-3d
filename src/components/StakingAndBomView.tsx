@@ -1,13 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   DollarSign,
   Download,
+  Droplets,
   FileJson,
   FileSpreadsheet,
   Package,
   Printer,
   RotateCcw,
+  Scissors,
   Search,
   Upload,
 } from 'lucide-react';
@@ -27,6 +31,15 @@ import {
 } from '../geo';
 import type { PlantingLayoutResult } from '../layout';
 import {
+  DEFAULT_IRRIGATION_PRICES_COP,
+  DEFAULT_IRRIGATION_PRICES_USD,
+  appendIrrigationAndCuttingToCsv,
+  computeIrrigationBudget,
+  type IrrigationDesignResult,
+  type IrrigationPriceKey,
+  type IrrigationUnitPrices,
+} from '../irrigation';
+import {
   DEFAULT_UNIT_PRICES_COP,
   DEFAULT_UNIT_PRICES_USD,
   computeBillOfMaterials,
@@ -37,6 +50,7 @@ import {
   type BudgetUnitPrices,
   type CurrencyCode,
   type StakingFilter,
+  type StructuralEngineeringReport,
   type TrellisStructureSummary,
 } from '../structure';
 import { PrintablePlanSvg } from './PrintablePlanSvg';
@@ -48,6 +62,8 @@ interface StakingAndBomViewProps {
   frame: LocalFrame;
   plantingLayout: PlantingLayoutResult;
   structure: TrellisStructureSummary;
+  irrigation: IrrigationDesignResult;
+  engineering: StructuralEngineeringReport;
   fieldProgress: FieldProgressMap;
   onSetFieldWorkStatus: (id: string, status: FieldWorkStatus) => void;
   onSaveConfigJson: () => void;
@@ -63,6 +79,8 @@ export function StakingAndBomView({
   frame,
   plantingLayout,
   structure,
+  irrigation,
+  engineering,
   fieldProgress,
   onSetFieldWorkStatus,
   onSaveConfigJson,
@@ -76,6 +94,12 @@ export function StakingAndBomView({
   const [showPlanPreview, setShowPlanPreview] = useState(true);
   const [currency, setCurrency] = useState<CurrencyCode>('COP');
   const [unitPrices, setUnitPrices] = useState<BudgetUnitPrices>(DEFAULT_UNIT_PRICES_COP);
+  const [irrigationPrices, setIrrigationPrices] = useState<IrrigationUnitPrices>(
+    DEFAULT_IRRIGATION_PRICES_COP,
+  );
+  const [includeIrrigationInBudget, setIncludeIrrigationInBudget] = useState(true);
+  const [showIrrigationBomDetails, setShowIrrigationBomDetails] = useState(true);
+  const [showCuttingStockList, setShowCuttingStockList] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const printSvgRef = useRef<SVGSVGElement | null>(null);
@@ -95,14 +119,34 @@ export function StakingAndBomView({
     [bom, currency, metrics.areaM2, unitPrices],
   );
 
+  const irrigationBudget = useMemo(
+    () => computeIrrigationBudget(irrigation.bom, currency, irrigationPrices),
+    [currency, irrigation.bom, irrigationPrices],
+  );
+
+  const grandTotalCost = Number(
+    (budget.totalCost + (includeIrrigationInBudget ? irrigationBudget.totalCost : 0)).toFixed(2),
+  );
+  const grandCostPerPlant =
+    bom.activePlantsCount > 0 ? Number((grandTotalCost / bom.activePlantsCount).toFixed(2)) : 0;
+  const grandCostPerM2 =
+    metrics.areaM2 > 0 ? Number((grandTotalCost / metrics.areaM2).toFixed(2)) : 0;
+
   const handleSwitchCurrency = (next: CurrencyCode) => {
     if (next === currency) return;
     setCurrency(next);
     setUnitPrices(next === 'COP' ? DEFAULT_UNIT_PRICES_COP : DEFAULT_UNIT_PRICES_USD);
+    setIrrigationPrices(
+      next === 'COP' ? DEFAULT_IRRIGATION_PRICES_COP : DEFAULT_IRRIGATION_PRICES_USD,
+    );
   };
 
   const handleEditUnitPrice = (key: BudgetItemKey, val: number) => {
     setUnitPrices((prev) => ({ ...prev, [key]: Math.max(0, val) }));
+  };
+
+  const handleEditIrrigationPrice = (key: IrrigationPriceKey, val: number) => {
+    setIrrigationPrices((prev) => ({ ...prev, [key]: Math.max(0, val) }));
   };
 
   const formatMoney = (amount: number): string => {
@@ -150,7 +194,8 @@ export function StakingAndBomView({
   };
 
   const handleExportCsv = () => {
-    const csv = generateStakingCsv(filteredRows);
+    const baseCsv = generateStakingCsv(filteredRows);
+    const csv = appendIrrigationAndCuttingToCsv(baseCsv, irrigation, engineering);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -314,6 +359,12 @@ export function StakingAndBomView({
                 {bom.cornerPostsCount} esquineros + {bom.headerPostsCount} cabeceras · Ø 15–16 cm ×{' '}
                 {bom.postTotalLengthM.toFixed(2)} m
               </p>
+              {engineering.hasOverheadStructure && (
+                <p className="font-mono-tabular mt-1 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                  Optimizador FFD: {engineering.cuttingStock.heavyPolesCount} varas de{' '}
+                  {engineering.cuttingStock.stockLengthM.toFixed(1)} m
+                </p>
+              )}
             </div>
 
             {/* Postes medianos */}
@@ -328,6 +379,12 @@ export function StakingAndBomView({
                 {bom.interiorPostsCount} internos + {bom.perimeterPostsCount} perimetrales · Ø 11–13
                 cm × {bom.postTotalLengthM.toFixed(2)} m
               </p>
+              {engineering.hasOverheadStructure && (
+                <p className="font-mono-tabular mt-1 rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700 ring-1 ring-slate-200/80">
+                  Optimizador FFD: {engineering.cuttingStock.mediumPolesCount} varas de{' '}
+                  {engineering.cuttingStock.stockLengthM.toFixed(1)} m
+                </p>
+              )}
             </div>
 
             {/* Alambre calibre 12 (+10%) */}
@@ -388,6 +445,59 @@ export function StakingAndBomView({
               </p>
             </div>
           </div>
+
+          {/* Despiece optimizado de varas comerciales (Bloque 7) */}
+          {engineering.hasOverheadStructure && engineering.cuttingStock.totalCommercialPoles > 0 && (
+            <div className="mt-3 rounded-xl border border-amber-200/90 bg-amber-50/45 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <Scissors className="h-4 w-4 text-amber-800" />
+                  <span className="font-extrabold text-amber-950">
+                    Compra Optimizada de Madera / Guadua (FFD):{' '}
+                    <span className="font-mono-tabular">
+                      {engineering.cuttingStock.totalCommercialPoles} varas de{' '}
+                      {engineering.cuttingStock.stockLengthM.toFixed(1)} m
+                    </span>
+                  </span>
+                  <span className="font-mono-tabular rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-900 ring-1 ring-amber-200">
+                    {engineering.cuttingStock.heavyPolesCount} gruesas +{' '}
+                    {engineering.cuttingStock.mediumPolesCount} medianas · Desperdicio{' '}
+                    {engineering.cuttingStock.wastePercent.toFixed(1)}%
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCuttingStockList((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-bold text-amber-950 hover:bg-amber-100 print:hidden"
+                >
+                  <span>{showCuttingStockList ? 'Ocultar despiece' : 'Ver despiece por vara'}</span>
+                  {showCuttingStockList ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+
+              {showCuttingStockList && (
+                <div className="mt-2.5 grid max-h-52 grid-cols-1 gap-1.5 overflow-y-auto pr-1 text-[11px] md:grid-cols-2">
+                  {[...engineering.cuttingStock.heavyPoles, ...engineering.cuttingStock.mediumPoles].map(
+                    (pole) => (
+                      <div
+                        key={`bom-pole-${pole.group}-${pole.poleNumber}`}
+                        className="font-mono-tabular rounded-md bg-white px-2.5 py-1.5 text-slate-700 ring-1 ring-amber-200/80"
+                      >
+                        <span className="mr-1.5 rounded bg-amber-100 px-1 py-0.2 text-[9.5px] font-extrabold text-amber-950">
+                          {pole.group === 'heavy' ? 'GRUESA' : 'MEDIANA'}
+                        </span>
+                        {pole.summaryText}
+                      </div>
+                    ),
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {/* 1B. Estimador Económico de Montaje (COP / USD) */}
@@ -424,11 +534,16 @@ export function StakingAndBomView({
               </div>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
                   setUnitPrices(
                     currency === 'COP' ? DEFAULT_UNIT_PRICES_COP : DEFAULT_UNIT_PRICES_USD,
-                  )
-                }
+                  );
+                  setIrrigationPrices(
+                    currency === 'COP'
+                      ? DEFAULT_IRRIGATION_PRICES_COP
+                      : DEFAULT_IRRIGATION_PRICES_USD,
+                  );
+                }}
                 title="Restaurar precios de referencia"
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
               >
@@ -483,11 +598,11 @@ export function StakingAndBomView({
                   ))}
               </tbody>
               <tfoot>
-                <tr className="border-t-2 border-emerald-200 bg-emerald-50/70">
-                  <td colSpan={3} className="px-3 py-2.5 text-right text-xs font-extrabold text-emerald-950 uppercase">
-                    {t('budgetTotal')}
+                <tr className="border-t border-slate-200 bg-slate-50/90">
+                  <td colSpan={3} className="px-3 py-2 text-right text-[11px] font-bold text-slate-600 uppercase">
+                    Subtotal Estructura, Siembra y Mano de Obra
                   </td>
-                  <td className="font-mono-tabular whitespace-nowrap px-3 py-2.5 text-right text-base font-extrabold text-emerald-950">
+                  <td className="font-mono-tabular whitespace-nowrap px-3 py-2 text-right text-xs font-extrabold text-slate-900">
                     {formatMoney(budget.totalCost)}
                   </td>
                 </tr>
@@ -495,17 +610,109 @@ export function StakingAndBomView({
             </table>
           </div>
 
+          {/* Sección desplegable: Materiales de Riego por Goteo (Bloque 7) */}
+          <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/35 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowIrrigationBomDetails((v) => !v)}
+                className="inline-flex items-center gap-2 text-left text-xs font-extrabold text-blue-950"
+              >
+                <Droplets className="h-4 w-4 text-blue-700" />
+                <span>Materiales de Riego por Goteo ({irrigation.hydraulics.statusLabel})</span>
+                {showIrrigationBomDetails ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-blue-700" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-blue-700" />
+                )}
+              </button>
+
+              <div className="flex items-center gap-3">
+                <span className="font-mono-tabular text-xs font-extrabold text-blue-950">
+                  {formatMoney(irrigationBudget.totalCost)}
+                </span>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-950 print:hidden">
+                  <input
+                    type="checkbox"
+                    checked={includeIrrigationInBudget}
+                    onChange={(e) => setIncludeIrrigationInBudget(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-blue-700"
+                  />
+                  <span>Incluir en presupuesto total</span>
+                </label>
+              </div>
+            </div>
+
+            {showIrrigationBomDetails && (
+              <div className="mt-2.5 overflow-x-auto rounded-lg border border-blue-200/80 bg-white">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-blue-100 bg-blue-50/60 text-[10px] font-bold tracking-wide text-blue-900 uppercase">
+                      <th className="px-3 py-1.5">Insumo de Riego</th>
+                      <th className="px-2.5 py-1.5 text-right">Cant.</th>
+                      <th className="px-2.5 py-1.5 text-right">Precio Unit. ({currency})</th>
+                      <th className="px-3 py-1.5 text-right">Subtotal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {irrigationBudget.items
+                      .filter((it) => it.quantity > 0)
+                      .map((item) => (
+                        <tr key={item.key} className="hover:bg-blue-50/30">
+                          <td className="px-3 py-1.5">
+                            <p className="font-semibold text-slate-800">{item.label}</p>
+                            <p className="font-mono-tabular text-[10px] text-slate-500">{item.spec}</p>
+                          </td>
+                          <td className="font-mono-tabular whitespace-nowrap px-2.5 py-1.5 text-right font-bold text-slate-900">
+                            {item.quantity} <span className="font-normal text-slate-500">{item.unit}</span>
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step={currency === 'COP' ? '100' : '0.1'}
+                              aria-label={`Precio unitario ${item.label}`}
+                              value={item.unitPrice}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (Number.isFinite(val)) handleEditIrrigationPrice(item.key, val);
+                              }}
+                              className="font-mono-tabular w-28 rounded-md border border-slate-200 bg-white px-2 py-1 text-right text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none print:border-0 print:bg-transparent"
+                            />
+                          </td>
+                          <td className="font-mono-tabular whitespace-nowrap bg-blue-50/35 px-3 py-1.5 text-right font-bold text-blue-950">
+                            {formatMoney(item.subtotal)}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Total general consolidado */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-emerald-300 bg-emerald-50/80 px-4 py-2.5">
+            <span className="text-xs font-extrabold text-emerald-950 uppercase">
+              {t('budgetTotal')}{' '}
+              {includeIrrigationInBudget ? '(Estructura + Siembra + Riego)' : '(Solo Estructura + Siembra)'}
+            </span>
+            <span className="font-mono-tabular text-lg font-black text-emerald-950">
+              {formatMoney(grandTotalCost)}
+            </span>
+          </div>
+
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
               <span className="text-slate-500">{t('budgetPerPlant')}</span>{' '}
               <strong className="font-mono-tabular text-slate-900">
-                {formatMoney(budget.costPerPlant)}
+                {formatMoney(grandCostPerPlant)}
               </strong>
             </div>
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
               <span className="text-slate-500">{t('budgetPerM2')}</span>{' '}
               <strong className="font-mono-tabular text-slate-900">
-                {formatMoney(budget.costPerM2)}
+                {formatMoney(grandCostPerM2)}
               </strong>
             </div>
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">

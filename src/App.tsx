@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Droplets, MapPin } from 'lucide-react';
 import {
   ApiKeysModal,
   ArFieldView,
@@ -6,14 +7,17 @@ import {
   ControlSidebar,
   CoverageRadarWidget,
   DefineTerrainModal,
+  EngineeringHeaderPill,
   HeaderBar,
   HydrologyClimateModal,
+  IrrigationEngineeringModal,
   PlotCanvas2D,
   PlotManagerModal,
   SatelliteMap2D,
   StakingAndBomView,
   TrellisScene3D,
   WaterLayersToolbar,
+  type EngineeringModalTab,
   type LocalImportUiState,
   type SidebarTab,
   type SnapStepM,
@@ -90,10 +94,19 @@ import {
   type PlantingConfig,
 } from './layout';
 import {
+  DEFAULT_ENGINEERING_CONFIG,
   DEFAULT_STRUCTURE_CONFIG,
   computeBillOfMaterials,
+  computeStructuralEngineering,
+  type StructuralEngineeringConfig,
   type StructureConfig,
 } from './structure';
+import {
+  DEFAULT_IRRIGATION_CONFIG,
+  computeIrrigationDesign,
+  getRecommendedCropIrrigationPreset,
+  type IrrigationConfig,
+} from './irrigation';
 import {
   buildPlotProgressFingerprint,
   loadFieldProgress,
@@ -280,6 +293,19 @@ export function App() {
   const [climateLoading, setClimateLoading] = useState(false);
   const [isHydrologyClimateOpen, setIsHydrologyClimateOpen] = useState(false);
   const climateAbortRef = useRef<AbortController | null>(null);
+
+  // Bloque 7: Diseñador de Riego por Goteo + Ingeniería Estructural Avanzada y Corte de Madera
+  const [irrigationConfig, setIrrigationConfig] = useState<IrrigationConfig>(
+    DEFAULT_IRRIGATION_CONFIG,
+  );
+  const [showIrrigationNetwork, setShowIrrigationNetwork] = useState(false);
+  const [isPlacingTank, setIsPlacingTank] = useState(false);
+  const [engineeringConfig, setEngineeringConfig] = useState<StructuralEngineeringConfig>(
+    DEFAULT_ENGINEERING_CONFIG,
+  );
+  const [hasManualWindOverride, setHasManualWindOverride] = useState(false);
+  const [isEngineeringModalOpen, setIsEngineeringModalOpen] = useState(false);
+  const [engineeringModalTab, setEngineeringModalTab] = useState<EngineeringModalTab>('irrigation');
   const [fieldProgress, setFieldProgress] = useState<FieldProgressMap>({});
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
@@ -635,6 +661,13 @@ export function App() {
       supportSystem: profile.supportSystem,
       plantWeightKg: profile.defaultWeightKg,
       canopyHeightM: Math.max(1.8, Math.min(2.2, profile.plantHeightM)),
+    }));
+    const irPreset = getRecommendedCropIrrigationPreset(profile.id);
+    setIrrigationConfig((prev) => ({
+      ...prev,
+      litersPerPlantDay: irPreset.litersPerPlantDay,
+      emittersPerPlant: irPreset.emittersPerPlant,
+      emitterFlowLph: irPreset.emitterFlowLph,
     }));
   }, []);
 
@@ -1297,6 +1330,75 @@ export function App() {
     ],
   );
 
+  // =========================================================================
+  // BLOQUE 7: Motor Hidráulico de Riego + Ingeniería Estructural Avanzada
+  // =========================================================================
+  const handleChangeIrrigationConfig = useCallback((patch: Partial<IrrigationConfig>) => {
+    setIrrigationConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleChangeEngineeringConfig = useCallback(
+    (patch: Partial<StructuralEngineeringConfig>) => {
+      if (patch.windSpeedKmh !== undefined) {
+        setHasManualWindOverride(true);
+      }
+      setEngineeringConfig((prev) => ({ ...prev, ...patch }));
+    },
+    [],
+  );
+
+  // Sincronizar velocidad de viento con ráfaga histórica del Bloque 6 si el usuario no la modificó manualmente
+  useEffect(() => {
+    const histWind = climateData?.historical?.maxHistoricalWindKmh;
+    if (hasManualWindOverride || !histWind || histWind <= 0) return;
+    setEngineeringConfig((prev) => ({
+      ...prev,
+      windSpeedKmh: Math.min(90, Math.max(15, Math.round(histWind))),
+    }));
+  }, [climateData?.historical?.maxHistoricalWindKmh, hasManualWindOverride]);
+
+  const handleApplyCropIrrigationPreset = useCallback(() => {
+    const preset = getRecommendedCropIrrigationPreset(
+      plantingConfig.cropProfileId,
+      climateData?.historical?.annualAvgTempC,
+      climateData?.historical?.annualPrecipMm,
+    );
+    setIrrigationConfig((prev) => ({
+      ...prev,
+      litersPerPlantDay: preset.litersPerPlantDay,
+      emittersPerPlant: preset.emittersPerPlant,
+      emitterFlowLph: preset.emitterFlowLph,
+    }));
+  }, [
+    climateData?.historical?.annualAvgTempC,
+    climateData?.historical?.annualPrecipMm,
+    plantingConfig.cropProfileId,
+  ]);
+
+  const handlePlaceTankAt = useCallback((pos: Point2D) => {
+    setIrrigationConfig((prev) => ({ ...prev, waterSourcePos: pos }));
+    setShowIrrigationNetwork(true);
+    setIsPlacingTank(false);
+  }, []);
+
+  const irrigationDesign = useMemo(
+    () =>
+      computeIrrigationDesign(
+        irrigationConfig,
+        vertices,
+        metrics.centroid,
+        frame,
+        plantingLayout,
+        resolvedSlopeConfig,
+      ),
+    [frame, irrigationConfig, metrics.centroid, plantingLayout, resolvedSlopeConfig, vertices],
+  );
+
+  const structuralEngineering = useMemo(
+    () => computeStructuralEngineering(structure, engineeringConfig),
+    [engineeringConfig, structure],
+  );
+
   const isSmallPlot = useMemo(
     () => isSmallPlotForDem(metrics.bounds, metrics.areaM2),
     [metrics.areaM2, metrics.bounds],
@@ -1502,6 +1604,17 @@ export function App() {
         activePlants: plantingLayout.stats.activeCount,
         totalPosts: structure.stats.totalPosts,
         bom,
+        irrigation: {
+          hydraulics: irrigationDesign.hydraulics,
+          bom: irrigationDesign.bom,
+        },
+        structuralEngineering: {
+          wireSpec: structuralEngineering.wireSpec.label,
+          maxTensionKgf: structuralEngineering.maxTensionKgf,
+          maxSagCm: structuralEngineering.maxSagCm,
+          minSafetyFactor: structuralEngineering.minSafetyFactor,
+          cuttingStock: structuralEngineering.cuttingStock,
+        },
       },
     };
 
@@ -1536,6 +1649,13 @@ export function App() {
     structure,
     structureConfig,
     vertexSeeds,
+    irrigationDesign.bom,
+    irrigationDesign.hydraulics,
+    structuralEngineering.cuttingStock,
+    structuralEngineering.maxSagCm,
+    structuralEngineering.maxTensionKgf,
+    structuralEngineering.minSafetyFactor,
+    structuralEngineering.wireSpec.label,
   ]);
 
   const handleLoadConfigJson = useCallback((file: File) => {
@@ -1806,6 +1926,17 @@ export function App() {
             onClick={() => setIsHydrologyClimateOpen(true)}
           />
         }
+        engineeringSlot={
+          <EngineeringHeaderPill
+            irrigation={irrigationDesign}
+            engineering={structuralEngineering}
+            showIrrigationNetwork={showIrrigationNetwork}
+            onClick={() => {
+              setEngineeringModalTab('irrigation');
+              setIsEngineeringModalOpen(true);
+            }}
+          />
+        }
         onLoadSotaraExample={handleResetAll}
         viewMode={viewMode}
         onChangeViewMode={setViewMode}
@@ -1850,6 +1981,8 @@ export function App() {
             frame={frame}
             plantingLayout={plantingLayout}
             structure={structure}
+            irrigation={irrigationDesign}
+            engineering={structuralEngineering}
             fieldProgress={fieldProgress}
             onSetFieldWorkStatus={(id, status) => handleSetFieldWorkStatus(id, status)}
             onSaveConfigJson={handleSaveConfigJson}
@@ -1922,6 +2055,11 @@ export function App() {
             waterLayers={waterLayers}
             onChangeWaterLayers={handleChangeWaterLayers}
             onOpenHydrologyClimate={() => setIsHydrologyClimateOpen(true)}
+            engineering={structuralEngineering}
+            onOpenEngineeringModal={() => {
+              setEngineeringModalTab('structure');
+              setIsEngineeringModalOpen(true);
+            }}
           />
 
           <section className="flex min-h-[420px] min-w-0 flex-1 flex-col xl:flex-row">
@@ -1960,15 +2098,45 @@ export function App() {
                     </button>
                   </div>
 
-                  <WaterLayersToolbar
-                    compact
-                    layers={waterLayers}
-                    onChangeLayers={handleChangeWaterLayers}
-                    contourAnalysis={contourAnalysis}
-                    rowAlignment={rowAlignment}
-                    onAlignRowsToContour={handleAlignRowsToContour}
-                    atRiskPlantsCount={flowAnalysis.atRiskPlantIds.length}
-                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <WaterLayersToolbar
+                      compact
+                      layers={waterLayers}
+                      onChangeLayers={handleChangeWaterLayers}
+                      contourAnalysis={contourAnalysis}
+                      rowAlignment={rowAlignment}
+                      onAlignRowsToContour={handleAlignRowsToContour}
+                      atRiskPlantsCount={flowAnalysis.atRiskPlantIds.length}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowIrrigationNetwork((v) => !v)}
+                      title="Mostrar/ocultar Red de Riego por Goteo en 2D y 3D"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-bold transition ${
+                        showIrrigationNetwork
+                          ? 'border-blue-600 bg-blue-600 text-white shadow-2xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-blue-50'
+                      }`}
+                    >
+                      <Droplets className="h-3 w-3" />
+                      <span>Red Riego</span>
+                    </button>
+                    {showIrrigationNetwork && (
+                      <button
+                        type="button"
+                        onClick={() => setIsPlacingTank((v) => !v)}
+                        title="Haz clic en el mapa para mover la ubicación del tanque / toma de agua"
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-bold transition ${
+                          isPlacingTank
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100'
+                        }`}
+                      >
+                        <MapPin className="h-3 w-3" />
+                        <span>{isPlacingTank ? 'Cancelar' : 'Ubicar tanque'}</span>
+                      </button>
+                    )}
+                  </div>
 
                   <span className="font-mono-tabular hidden text-[11px] font-semibold text-slate-500 2xl:inline">
                     {metrics.areaM2.toFixed(1)} m² · {plantingLayout.stats.activeCount} pl. ·{' '}
@@ -2000,6 +2168,11 @@ export function App() {
                       contourAnalysis={contourAnalysis}
                       flowAnalysis={flowAnalysis}
                       waterLayers={waterLayers}
+                      irrigation={irrigationDesign}
+                      showIrrigationNetwork={showIrrigationNetwork}
+                      isPlacingTank={isPlacingTank}
+                      onPlaceTankAt={handlePlaceTankAt}
+                      unsafeSpanIds={structuralEngineering.unsafeSpanIds}
                     />
                   ) : (
                     <PlotCanvas2D
@@ -2036,6 +2209,12 @@ export function App() {
                       contourAnalysis={contourAnalysis}
                       flowAnalysis={flowAnalysis}
                       waterLayers={waterLayers}
+                      irrigation={irrigationDesign}
+                      showIrrigationNetwork={showIrrigationNetwork}
+                      isPlacingTank={isPlacingTank}
+                      onPlaceTankAt={handlePlaceTankAt}
+                      unsafeSpanIds={structuralEngineering.unsafeSpanIds}
+                      unsafePostIds={structuralEngineering.unsafePostIds}
                     />
                   )}
                 </div>
@@ -2090,6 +2269,11 @@ export function App() {
                   waterLayers={waterLayers}
                   onChangeWaterLayers={handleChangeWaterLayers}
                   onAlignRowsToContour={handleAlignRowsToContour}
+                  irrigation={irrigationDesign}
+                  showIrrigationNetwork={showIrrigationNetwork}
+                  onToggleIrrigationNetwork={() => setShowIrrigationNetwork((v) => !v)}
+                  unsafeSpanIds={structuralEngineering.unsafeSpanIds}
+                  unsafePostIds={structuralEngineering.unsafePostIds}
                 />
               </div>
             )}
@@ -2148,6 +2332,28 @@ export function App() {
         onRefreshClimate={() => void triggerClimateFetch(true)}
         suitability={suitabilityReport}
         onSelectCropProfile={handleSelectCropProfile}
+      />
+      <IrrigationEngineeringModal
+        isOpen={isEngineeringModalOpen}
+        initialTab={engineeringModalTab}
+        onClose={() => setIsEngineeringModalOpen(false)}
+        plotName={plotName}
+        cropName={plantingConfig.cropName ?? 'Maracuyá'}
+        irrigationConfig={irrigationConfig}
+        onChangeIrrigationConfig={handleChangeIrrigationConfig}
+        irrigation={irrigationDesign}
+        showIrrigationNetwork={showIrrigationNetwork}
+        onToggleIrrigationNetwork={() => setShowIrrigationNetwork((v) => !v)}
+        onStartPlaceTankOnMap={() => {
+          setShowIrrigationNetwork(true);
+          setIsPlacingTank(true);
+          if (viewMode === '3d') setViewMode('split');
+        }}
+        onApplyCropIrrigationPreset={handleApplyCropIrrigationPreset}
+        engineeringConfig={engineeringConfig}
+        onChangeEngineeringConfig={handleChangeEngineeringConfig}
+        engineering={structuralEngineering}
+        historicalMaxWindKmh={climateData?.historical?.maxHistoricalWindKmh ?? null}
       />
     </div>
   );

@@ -38,6 +38,7 @@ interface HeaderBarProps {
   onOpenDefineTerrain: () => void;
   radarSlot?: ReactNode;
   climateSlot?: ReactNode;
+  engineeringSlot?: ReactNode;
   onLoadSotaraExample: () => void;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
@@ -72,6 +73,7 @@ export function HeaderBar({
   onOpenDefineTerrain,
   radarSlot,
   climateSlot,
+  engineeringSlot,
   onLoadSotaraExample,
   viewMode,
   onChangeViewMode,
@@ -225,6 +227,7 @@ export function HeaderBar({
 
         {radarSlot}
         {climateSlot}
+        {engineeringSlot}
 
         <button
           type="button"

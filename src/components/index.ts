@@ -21,3 +21,8 @@ export { ClimographSvg } from './ClimographSvg';
 export { ClimateHeaderPill } from './ClimateHeaderPill';
 export { WaterLayersToolbar } from './WaterLayersToolbar';
 export { HydrologyClimateModal } from './HydrologyClimateModal';
+export { EngineeringHeaderPill } from './EngineeringHeaderPill';
+export {
+  IrrigationEngineeringModal,
+  type EngineeringModalTab,
+} from './IrrigationEngineeringModal';

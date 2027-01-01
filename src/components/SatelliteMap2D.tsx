@@ -12,6 +12,7 @@ import {
   TileLayer,
   Tooltip,
   useMap,
+  useMapEvents,
 } from 'react-leaflet';
 import {
   ArrowDown,
@@ -40,6 +41,7 @@ import {
   SATELLITE_IMAGERY_IDS,
   buildGoogleEarthWebUrl,
   buildGoogleMapsHdUrl,
+  gpsToLocal,
   isImageryLayerAvailable,
   localToGps,
   parseCoordFromClipboard,
@@ -60,6 +62,7 @@ import {
   type WaterLayerVisibility,
 } from '../geo';
 import type { PlantingLayoutResult } from '../layout';
+import type { IrrigationDesignResult } from '../irrigation';
 import type { TrellisStructureSummary } from '../structure';
 
 interface SatelliteMap2DProps {
@@ -84,6 +87,11 @@ interface SatelliteMap2DProps {
   contourAnalysis?: ContourAnalysisResult;
   flowAnalysis?: FlowAnalysisResult;
   waterLayers?: WaterLayerVisibility;
+  irrigation?: IrrigationDesignResult;
+  showIrrigationNetwork?: boolean;
+  isPlacingTank?: boolean;
+  onPlaceTankAt?: (pos: Point2D) => void;
+  unsafeSpanIds?: string[];
 }
 
 function clampOffset(v: number): number {
@@ -204,6 +212,35 @@ function MapViewportSync({
   return null;
 }
 
+function TankMapClickPlacer({
+  enabled,
+  satAlignment,
+  frame,
+  onPlaceTankAt,
+}: {
+  enabled: boolean;
+  satAlignment: SatelliteAlignmentOffset;
+  frame: LocalFrame;
+  onPlaceTankAt?: (pos: Point2D) => void;
+}) {
+  useMapEvents({
+    click(e) {
+      if (!enabled || !onPlaceTankAt) return;
+      const trueGps = unshiftGpsByMeters(
+        { lat: e.latlng.lat, lng: e.latlng.lng },
+        satAlignment,
+        frame,
+      );
+      const localPos = gpsToLocal(trueGps, frame);
+      onPlaceTankAt({
+        x: Number(localPos.x.toFixed(2)),
+        y: Number(localPos.y.toFixed(2)),
+      });
+    },
+  });
+  return null;
+}
+
 export function SatelliteMap2D({
   plotName,
   vertices,
@@ -226,6 +263,11 @@ export function SatelliteMap2D({
   contourAnalysis,
   flowAnalysis,
   waterLayers,
+  irrigation,
+  showIrrigationNetwork = false,
+  isPlacingTank = false,
+  onPlaceTankAt,
+  unsafeSpanIds,
 }: SatelliteMap2DProps) {
   const [baseLayerId, setBaseLayerId] = useState<MapBaseLayerId>(activeSatelliteId);
   const [sentinelUseFallback2024, setSentinelUseFallback2024] = useState(false);
@@ -437,6 +479,7 @@ export function SatelliteMap2D({
     () => new Set(flowAnalysis?.atRiskPlantSlotKeys ?? []),
     [flowAnalysis?.atRiskPlantSlotKeys],
   );
+  const unsafeSpanSet = useMemo(() => new Set(unsafeSpanIds ?? []), [unsafeSpanIds]);
 
   const initialCenter = useMemo<[number, number]>(() => {
     const c = shiftGpsByMeters(localToGps(metrics.centroid, frame), satAlignment, frame);
@@ -514,6 +557,12 @@ export function SatelliteMap2D({
         <MapPanToTarget target={pastedDisplayLatLng} panNonce={panNonce} />
 
         <MapViewportSync boundsLatLng={polygonLatLngs} fitTrigger={fitTrigger} />
+        <TankMapClickPlacer
+          enabled={isPlacingTank}
+          satAlignment={satAlignment}
+          frame={frame}
+          onPlaceTankAt={onPlaceTankAt}
+        />
 
         {/* Polígono del lote en coordenadas GPS reales */}
         <Polygon
@@ -682,6 +731,75 @@ export function SatelliteMap2D({
           );
         })}
 
+        {/* RED DE RIEGO POR GOTEO EN LEAFLET (Bloque 7) */}
+        {showIrrigationNetwork && irrigation && (
+          <>
+            {irrigation.laterals.map((lat) =>
+              lat.pointsLocal.length >= 2 ? (
+                <Polyline
+                  key={`sat-${lat.id}`}
+                  positions={lat.pointsLocal.map((pt) => toDisplayLatLng(pt))}
+                  pathOptions={{
+                    color: '#38bdf8',
+                    weight: 2.2,
+                    opacity: overlayOpacity,
+                  }}
+                />
+              ) : null,
+            )}
+            {irrigation.feederLineLocal.length >= 2 && (
+              <Polyline
+                positions={irrigation.feederLineLocal.map((pt) => toDisplayLatLng(pt))}
+                pathOptions={{
+                  color: '#1d4ed8',
+                  weight: 3.6,
+                  opacity: overlayOpacity,
+                }}
+              />
+            )}
+            {irrigation.headerLineLocal.length >= 2 && (
+              <Polyline
+                positions={irrigation.headerLineLocal.map((pt) => toDisplayLatLng(pt))}
+                pathOptions={{
+                  color: '#1d4ed8',
+                  weight: 3.6,
+                  opacity: overlayOpacity,
+                }}
+              />
+            )}
+            {irrigation.emitters.map((em) => (
+              <CircleMarker
+                key={`sat-em-${em.plantSlotKey}`}
+                center={toDisplayLatLng(em.pos)}
+                radius={2.4}
+                pathOptions={{
+                  color: '#ffffff',
+                  weight: 0.8,
+                  fillColor: '#0284c7',
+                  fillOpacity: overlayOpacity,
+                }}
+              />
+            ))}
+            <CircleMarker
+              center={toDisplayLatLng(irrigation.resolvedSourcePos)}
+              radius={8.5}
+              pathOptions={{
+                color: '#ffffff',
+                weight: 2.2,
+                fillColor: '#1d4ed8',
+                fillOpacity: 1,
+              }}
+            >
+              <Tooltip direction="top" permanent={false}>
+                <span className="font-mono text-[11px] font-bold">
+                  Tanque {irrigation.bom.recommendedTankLiters.toLocaleString('es-CO')} L · Torre +
+                  {irrigation.config.tankElevationMeters.toFixed(1)} m ({irrigation.hydraulics.statusLabel})
+                </span>
+              </Tooltip>
+            </CircleMarker>
+          </>
+        )}
+
         {/* Capa estructural: tensores, cables calibre 12 y postes */}
         {showStructure && (
           <>
@@ -699,8 +817,8 @@ export function SatelliteMap2D({
             ))}
 
             {structure.primaryWires.map((sp) => {
-              const isCrit = sp.status === 'critical';
-              const isWarn = sp.status === 'warning';
+              const isCrit = sp.status === 'critical' || unsafeSpanSet.has(sp.id);
+              const isWarn = !isCrit && sp.status === 'warning';
               return (
                 <Polyline
                   key={sp.id}
@@ -853,6 +971,13 @@ export function SatelliteMap2D({
           <Marker position={pastedDisplayLatLng} icon={reticleIcon} interactive={false} />
         )}
       </MapContainer>
+
+      {/* Aviso interactivo para ubicar el Tanque de Riego sobre el mapa satelital */}
+      {isPlacingTank && (
+        <div className="absolute top-3 left-1/2 z-[520] -translate-x-1/2 rounded-xl border border-blue-400 bg-blue-700/95 px-3.5 py-2 text-xs font-bold text-white shadow-lg">
+          Haz clic sobre el mapa satelital para ubicar el Tanque / Toma de agua
+        </div>
+      )}
 
       {/* Deslizador vertical arrastrable de la Cortina Comparadora (Split View) */}
       {compareEnabled && (

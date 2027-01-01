@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Droplets,
   ExternalLink,
   Eye,
   Footprints,
@@ -66,6 +67,7 @@ import {
   type WaterLayerVisibility,
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
+import type { IrrigationDesignResult } from '../irrigation';
 import type {
   GuyWireAnchor,
   PostSpec,
@@ -138,6 +140,12 @@ interface TrellisScene3DProps {
   waterLayers?: WaterLayerVisibility;
   onChangeWaterLayers?: (patch: Partial<WaterLayerVisibility>) => void;
   onAlignRowsToContour?: (recommendedAngleDeg: number) => void;
+  // Red de Riego e Ingeniería Estructural (Bloque 7)
+  irrigation?: IrrigationDesignResult;
+  showIrrigationNetwork?: boolean;
+  onToggleIrrigationNetwork?: () => void;
+  unsafeSpanIds?: string[];
+  unsafePostIds?: string[];
 }
 
 function getLodTier(activePlantCount: number): LodTier {
@@ -380,11 +388,13 @@ function PlotTerrainMesh({
 function PostsInstancedMesh({
   posts,
   selectedPostId,
+  unsafePostSet,
   lod,
   onSelectPost,
 }: {
   posts: PostSpec[];
   selectedPostId: string | null;
+  unsafePostSet: Set<string>;
   lod: LodTier;
   onSelectPost: (id: string) => void;
 }) {
@@ -435,7 +445,7 @@ function PostsInstancedMesh({
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
 
-      if (post.status === 'critical') {
+      if (post.status === 'critical' || unsafePostSet.has(post.id)) {
         color.set('#dc2626');
       } else if (post.id === selectedPostId) {
         color.set('#d97706');
@@ -454,7 +464,7 @@ function PostsInstancedMesh({
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
-  }, [posts, selectedPostId, capacity, geometry]);
+  }, [posts, selectedPostId, unsafePostSet, capacity, geometry]);
 
   if (posts.length === 0) return null;
 
@@ -781,12 +791,14 @@ function BatchedWiresLayer({
   primaryWires,
   anchors,
   secondaryWires,
+  unsafeSpanSet,
   getGroundYAt,
   getRoofYAt,
 }: {
   primaryWires: WireSpan[];
   anchors: GuyWireAnchor[];
   secondaryWires: WireSpan[];
+  unsafeSpanSet: Set<string>;
   getGroundYAt: (p: Point2D) => number;
   getRoofYAt: (p: Point2D) => number;
 }) {
@@ -815,7 +827,7 @@ function BatchedWiresLayer({
       const fromY = getRoofYAt(sp.from);
       const toY = getRoofYAt(sp.to);
 
-      if (sp.status === 'critical') {
+      if (sp.status === 'critical' || unsafeSpanSet.has(sp.id)) {
         // 4 subsegmentos parabólicos rojos para mostrar pandeo crítico
         const segs = 4;
         const sag = 0.17;
@@ -860,7 +872,7 @@ function BatchedWiresLayer({
     geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     return geom;
-  }, [anchors, getGroundYAt, getRoofYAt, primaryWires]);
+  }, [anchors, getGroundYAt, getRoofYAt, primaryWires, unsafeSpanSet]);
 
   // LineSegments #2: Malla secundaria calibre 14/16 del techo cada 60 cm
   const secondaryMeshGeo = useMemo(() => {
@@ -1196,6 +1208,172 @@ function HydrologyLayer3D({
   );
 }
 
+/**
+ * Capa 3D memoizada de Red de Riego por Goteo (Bloque 7):
+ * - Tanque cilíndrico elevado sobre torre metálica a `tankElevationMeters`.
+ * - Tubería matriz en azul intenso (#1d4ed8) y laterales en azul cielo (#38bdf8).
+ * - Goteros en InstancedMesh con limpieza .dispose().
+ */
+function IrrigationLayer3D({
+  irrigation,
+  visible,
+  getGroundYAt,
+}: {
+  irrigation?: IrrigationDesignResult;
+  visible: boolean;
+  getGroundYAt: (p: Point2D) => number;
+}) {
+  const emitterMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const emitters = visible && irrigation ? irrigation.emitters : [];
+  const emitterCapacity = nextPowerOfTwoCapacity(emitters.length);
+
+  const emitterGeo = useMemo(() => new THREE.CylinderGeometry(0.055, 0.055, 0.05, 6), []);
+  const emitterMat = useMemo(
+    () => new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.35 }),
+    [],
+  );
+
+  const { mainGeo, lateralGeo } = useMemo(() => {
+    if (!visible || !irrigation) return { mainGeo: null, lateralGeo: null };
+
+    const mPos: number[] = [];
+    const pushPoly = (pts: Point2D[], liftY: number, target: number[]) => {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        const steps = Math.max(1, Math.min(12, Math.ceil(dist / 2.5)));
+        for (let s = 0; s < steps; s++) {
+          const t0 = s / steps;
+          const t1 = (s + 1) / steps;
+          const x0 = a.x + (b.x - a.x) * t0;
+          const z0 = a.y + (b.y - a.y) * t0;
+          const x1 = a.x + (b.x - a.x) * t1;
+          const z1 = a.y + (b.y - a.y) * t1;
+          target.push(
+            x0, getGroundYAt({ x: x0, y: z0 }) + liftY, z0,
+            x1, getGroundYAt({ x: x1, y: z1 }) + liftY, z1,
+          );
+        }
+      }
+    };
+
+    // Bajante vertical desde la base de la torre del tanque hasta el suelo
+    const src = irrigation.resolvedSourcePos;
+    const srcG = getGroundYAt(src);
+    if (irrigation.config.tankElevationMeters > 0.1) {
+      mPos.push(src.x, srcG + irrigation.config.tankElevationMeters, src.y, src.x, srcG + 0.08, src.y);
+    }
+    pushPoly(irrigation.feederLineLocal, 0.08, mPos);
+    pushPoly(irrigation.headerLineLocal, 0.08, mPos);
+
+    const lPos: number[] = [];
+    for (const lat of irrigation.laterals) {
+      pushPoly(lat.pointsLocal, 0.06, lPos);
+    }
+
+    let mg: THREE.BufferGeometry | null = null;
+    if (mPos.length > 0) {
+      mg = new THREE.BufferGeometry();
+      mg.setAttribute('position', new THREE.Float32BufferAttribute(mPos, 3));
+    }
+    let lg: THREE.BufferGeometry | null = null;
+    if (lPos.length > 0) {
+      lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.Float32BufferAttribute(lPos, 3));
+    }
+    return { mainGeo: mg, lateralGeo: lg };
+  }, [getGroundYAt, irrigation, visible]);
+
+  useEffect(() => () => emitterGeo.dispose(), [emitterGeo]);
+  useEffect(() => () => emitterMat.dispose(), [emitterMat]);
+  useEffect(() => () => mainGeo?.dispose(), [mainGeo]);
+  useEffect(() => () => lateralGeo?.dispose(), [lateralGeo]);
+
+  useEffect(() => {
+    const mesh = emitterMeshRef.current;
+    if (!mesh) return;
+    const dummy = new THREE.Object3D();
+    mesh.count = emitters.length;
+    for (let i = 0; i < emitters.length; i++) {
+      const em = emitters[i];
+      const gy = getGroundYAt(em.pos);
+      dummy.position.set(em.pos.x + 0.18, gy + 0.05, em.pos.y + 0.18);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [emitterCapacity, emitters, getGroundYAt]);
+
+  if (!visible || !irrigation) return null;
+
+  const src = irrigation.resolvedSourcePos;
+  const srcGroundY = getGroundYAt(src);
+  const towerH = Math.max(0, irrigation.config.tankElevationMeters);
+  const tankRadius = irrigation.bom.recommendedTankLiters >= 5000 ? 0.95 : irrigation.bom.recommendedTankLiters >= 2000 ? 0.72 : 0.55;
+  const tankHeight = irrigation.bom.recommendedTankLiters >= 5000 ? 1.85 : 1.4;
+  const legSpread = tankRadius * 0.72;
+
+  return (
+    <group>
+      {/* Tanque de agua 3D + torre metálica a altura configurada */}
+      <group position={[src.x, srcGroundY, src.y]}>
+        {towerH > 0.15 && (
+          <>
+            {(
+              [
+                [-legSpread, -legSpread],
+                [legSpread, -legSpread],
+                [legSpread, legSpread],
+                [-legSpread, legSpread],
+              ] as const
+            ).map(([lx, lz], idx) => (
+              <mesh key={`leg-${idx}`} position={[lx, towerH * 0.5, lz]}>
+                <cylinderGeometry args={[0.045, 0.055, towerH, 6]} />
+                <meshStandardMaterial color="#475569" metalness={0.55} roughness={0.45} />
+              </mesh>
+            ))}
+            <mesh position={[0, towerH, 0]}>
+              <boxGeometry args={[tankRadius * 1.9, 0.08, tankRadius * 1.9]} />
+              <meshStandardMaterial color="#334155" metalness={0.4} roughness={0.6} />
+            </mesh>
+          </>
+        )}
+        <mesh position={[0, towerH + tankHeight * 0.5 + 0.04, 0]}>
+          <cylinderGeometry args={[tankRadius, tankRadius, tankHeight, 18]} />
+          <meshStandardMaterial color="#1d4ed8" roughness={0.35} metalness={0.12} />
+        </mesh>
+        <mesh position={[0, towerH + tankHeight + 0.08, 0]}>
+          <cylinderGeometry args={[tankRadius * 0.35, tankRadius * 0.38, 0.12, 12]} />
+          <meshStandardMaterial color="#0f172a" roughness={0.6} />
+        </mesh>
+      </group>
+
+      {mainGeo && (
+        <lineSegments geometry={mainGeo}>
+          <lineBasicMaterial color="#1d4ed8" />
+        </lineSegments>
+      )}
+      {lateralGeo && (
+        <lineSegments geometry={lateralGeo}>
+          <lineBasicMaterial color="#38bdf8" />
+        </lineSegments>
+      )}
+      {emitters.length > 0 && (
+        <instancedMesh
+          key={`emitters-${emitterCapacity}`}
+          ref={emitterMeshRef}
+          args={[emitterGeo, emitterMat, emitterCapacity]}
+          frustumCulled={false}
+        />
+      )}
+    </group>
+  );
+}
+
 function FirstPersonAisleController({
   aisleStart,
   aisleEnd,
@@ -1380,6 +1558,11 @@ export function TrellisScene3D({
   waterLayers,
   onChangeWaterLayers,
   onAlignRowsToContour,
+  irrigation,
+  showIrrigationNetwork = false,
+  onToggleIrrigationNetwork,
+  unsafeSpanIds,
+  unsafePostIds,
 }: TrellisScene3DProps) {
   const { t } = useI18n();
   const [cameraMode, setCameraMode] = useState<CameraMode3D>('orbit');
@@ -1409,6 +1592,8 @@ export function TrellisScene3D({
   const shadowMapSize = lod === 'high' ? 2048 : 1024;
 
   const polygonPts = useMemo(() => vertices.map((v) => v.pos), [vertices]);
+  const unsafeSpanSet = useMemo(() => new Set(unsafeSpanIds ?? []), [unsafeSpanIds]);
+  const unsafePostSet = useMemo(() => new Set(unsafePostIds ?? []), [unsafePostIds]);
   const maxGroundY = useMemo(
     () => getMaxTerrainElevation(polygonPts, metrics.centroid, frame, slopeConfig),
     [frame, metrics.centroid, polygonPts, slopeConfig],
@@ -1624,6 +1809,13 @@ export function TrellisScene3D({
           getGroundYAt={getGroundYAt}
         />
 
+        {/* Red de Riego por Goteo 3D (Tanque en torre + matriz + laterales + goteros) */}
+        <IrrigationLayer3D
+          irrigation={irrigation}
+          visible={showIrrigationNetwork}
+          getGroundYAt={getGroundYAt}
+        />
+
         {/* Obstáculos reales en 3D */}
         {obstacles.map((obs) => (
           <ObstacleMesh3D
@@ -1638,6 +1830,7 @@ export function TrellisScene3D({
         <PostsInstancedMesh
           posts={structure.posts}
           selectedPostId={selectedPostId}
+          unsafePostSet={unsafePostSet}
           lod={lod}
           onSelectPost={(id) => onSelectPost(selectedPostId === id ? null : id)}
         />
@@ -1659,6 +1852,7 @@ export function TrellisScene3D({
           primaryWires={structure.primaryWires}
           anchors={structure.anchors}
           secondaryWires={structure.secondaryWires}
+          unsafeSpanSet={unsafeSpanSet}
           getGroundYAt={getGroundYAt}
           getRoofYAt={getRoofYAt}
         />
@@ -1813,13 +2007,13 @@ export function TrellisScene3D({
           </div>
         )}
 
-        {/* Toggles compactos de Capas de Agua y Relieve en 3D */}
+        {/* Toggles compactos de Capas de Agua y Relieve + Red de Riego en 3D */}
         {waterLayers &&
           onChangeWaterLayers &&
           contourAnalysis &&
           rowAlignment &&
           onAlignRowsToContour && (
-            <div className="rounded-xl border border-sky-200/90 bg-white/94 px-2 py-1 shadow-xs backdrop-blur-xs">
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-sky-200/90 bg-white/94 px-2 py-1 shadow-xs backdrop-blur-xs">
               <WaterLayersToolbar
                 compact
                 layers={waterLayers}
@@ -1829,6 +2023,21 @@ export function TrellisScene3D({
                 onAlignRowsToContour={onAlignRowsToContour}
                 atRiskPlantsCount={flowAnalysis?.atRiskPlantIds.length ?? 0}
               />
+              {onToggleIrrigationNetwork && (
+                <button
+                  type="button"
+                  onClick={onToggleIrrigationNetwork}
+                  title="Mostrar/ocultar Red de Riego por Goteo y Tanque 3D"
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-bold transition ${
+                    showIrrigationNetwork
+                      ? 'border-blue-600 bg-blue-600 text-white shadow-2xs'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-blue-50'
+                  }`}
+                >
+                  <Droplets className="h-3 w-3" />
+                  <span>Red Riego</span>
+                </button>
+              )}
             </div>
           )}
 

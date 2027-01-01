@@ -34,7 +34,11 @@ import {
   type WaterLayerVisibility,
 } from '../geo';
 import type { CropProfile, PlantNode, PlantingConfig, PlantingLayoutResult } from '../layout';
-import type { StructureConfig, TrellisStructureSummary } from '../structure';
+import type {
+  StructuralEngineeringReport,
+  StructureConfig,
+  TrellisStructureSummary,
+} from '../structure';
 import { useI18n } from '../i18n';
 import { PlantLayoutPanel } from './PlantLayoutPanel';
 import { RealismPanel } from './RealismPanel';
@@ -110,6 +114,9 @@ interface ControlSidebarProps {
   waterLayers?: WaterLayerVisibility;
   onChangeWaterLayers?: (patch: Partial<WaterLayerVisibility>) => void;
   onOpenHydrologyClimate?: () => void;
+  // Bloque 7: Ingeniería estructural avanzada
+  engineering?: StructuralEngineeringReport;
+  onOpenEngineeringModal?: () => void;
 }
 
 type CoordTab = 'local' | 'gps';
@@ -177,6 +184,8 @@ export function ControlSidebar({
   waterLayers,
   onChangeWaterLayers,
   onOpenHydrologyClimate,
+  engineering,
+  onOpenEngineeringModal,
 }: ControlSidebarProps) {
   const { t } = useI18n();
   const [coordTab, setCoordTab] = useState<CoordTab>('local');
@@ -328,6 +337,8 @@ export function ControlSidebar({
             selectedPostId={selectedPostId}
             onSelectPost={onSelectPost}
             onChangeConfig={onChangeStructureConfig}
+            engineering={engineering}
+            onOpenEngineeringModal={onOpenEngineeringModal}
           />
         ) : activeTab === 'layout' ? (
           <PlantLayoutPanel

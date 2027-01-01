@@ -17,6 +17,7 @@ import {
   type WaterLayerVisibility,
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
+import type { IrrigationDesignResult } from '../irrigation';
 import type { TrellisStructureSummary } from '../structure';
 import { getFieldWorkStatus, type FieldProgressMap } from '../ar';
 import type { SnapStepM } from './HeaderBar';
@@ -60,6 +61,13 @@ interface PlotCanvas2DProps {
   contourAnalysis?: ContourAnalysisResult;
   flowAnalysis?: FlowAnalysisResult;
   waterLayers?: WaterLayerVisibility;
+  // Red de Riego por Goteo e Ingeniería Estructural (Bloque 7)
+  irrigation?: IrrigationDesignResult;
+  showIrrigationNetwork?: boolean;
+  isPlacingTank?: boolean;
+  onPlaceTankAt?: (pos: Point2D) => void;
+  unsafeSpanIds?: string[];
+  unsafePostIds?: string[];
 }
 
 interface Camera {
@@ -123,6 +131,12 @@ export function PlotCanvas2D({
   contourAnalysis,
   flowAnalysis,
   waterLayers,
+  irrigation,
+  showIrrigationNetwork = false,
+  isPlacingTank = false,
+  onPlaceTankAt,
+  unsafeSpanIds,
+  unsafePostIds,
 }: PlotCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -227,6 +241,14 @@ export function PlotCanvas2D({
   const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
     const ptr = getLocalPointer(e.clientX, e.clientY);
+    if (isPlacingTank && onPlaceTankAt) {
+      const worldPt = screenToWorld(ptr.x, ptr.y);
+      onPlaceTankAt({
+        x: snapValue(worldPt.x, 0.1),
+        y: snapValue(worldPt.y, 0.1),
+      });
+      return;
+    }
     if (placingObstacleKind) {
       const worldPt = screenToWorld(ptr.x, ptr.y);
       onPlaceObstacleAt({
@@ -401,6 +423,8 @@ export function PlotCanvas2D({
     () => new Set(flowAnalysis?.atRiskPlantSlotKeys ?? []),
     [flowAnalysis?.atRiskPlantSlotKeys],
   );
+  const unsafeSpanSet = useMemo(() => new Set(unsafeSpanIds ?? []), [unsafeSpanIds]);
+  const unsafePostSet = useMemo(() => new Set(unsafePostIds ?? []), [unsafePostIds]);
 
   const isClockwise = metrics.signedArea >= 0;
   const canopyRadiusPx = plantingLayout.config.canopyRadiusM * camera.pxPerMeter;
@@ -1140,6 +1164,135 @@ export function PlotCanvas2D({
           </g>
         )}
 
+        {/* CAPA DE RED DE RIEGO POR GOTEO 2D (Bloque 7): Matriz, Laterales, Goteros y Tanque */}
+        {showIrrigationNetwork && irrigation && !metrics.isSelfIntersecting && (
+          <g className="pointer-events-none">
+            {/* Mangueras laterales por surco (azul cielo) */}
+            {irrigation.laterals.map((lat) => {
+              if (lat.pointsLocal.length < 2) return null;
+              const pts = lat.pointsLocal
+                .map((p) => {
+                  const s = worldToScreen(p);
+                  return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                })
+                .join(' ');
+              return (
+                <polyline
+                  key={lat.id}
+                  points={pts}
+                  fill="none"
+                  stroke="#0ea5e9"
+                  strokeWidth={2.0}
+                  strokeOpacity={0.9}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              );
+            })}
+
+            {/* Tubería de alimentación y matriz perpendicular (azul intenso) */}
+            {irrigation.feederLineLocal.length >= 2 && (
+              <polyline
+                points={irrigation.feederLineLocal
+                  .map((p) => {
+                    const s = worldToScreen(p);
+                    return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                  })
+                  .join(' ')}
+                fill="none"
+                stroke="#1d4ed8"
+                strokeWidth={3.4}
+                strokeLinecap="round"
+              />
+            )}
+            {irrigation.headerLineLocal.length >= 2 && (
+              <polyline
+                points={irrigation.headerLineLocal
+                  .map((p) => {
+                    const s = worldToScreen(p);
+                    return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                  })
+                  .join(' ')}
+                fill="none"
+                stroke="#1d4ed8"
+                strokeWidth={3.4}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+
+            {/* Goteros sobre cada planta activa */}
+            {irrigation.emitters.map((em) => {
+              const s = worldToScreen(em.pos);
+              return (
+                <circle
+                  key={`em-${em.plantSlotKey}`}
+                  cx={s.x + 5}
+                  cy={s.y + 5}
+                  r={2.5}
+                  fill="#0284c7"
+                  stroke="#ffffff"
+                  strokeWidth={0.9}
+                />
+              );
+            })}
+
+            {/* Ícono del Tanque de Agua */}
+            {(() => {
+              const ts = worldToScreen(irrigation.resolvedSourcePos);
+              const tankLabel = `${irrigation.bom.recommendedTankLiters.toLocaleString('es-CO')}L · +${irrigation.config.tankElevationMeters.toFixed(1)}m`;
+              return (
+                <g transform={`translate(${ts.x.toFixed(1)}, ${ts.y.toFixed(1)})`}>
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={13}
+                    fill="#1d4ed8"
+                    fillOpacity={0.22}
+                    stroke="#1d4ed8"
+                    strokeWidth={2}
+                  />
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={7.5}
+                    fill="#2563eb"
+                    stroke="#ffffff"
+                    strokeWidth={2}
+                  />
+                  <text
+                    x={0}
+                    y={2.5}
+                    textAnchor="middle"
+                    className="fill-white text-[8px] font-black"
+                  >
+                    T
+                  </text>
+                  <g transform="translate(0, -21)">
+                    <rect
+                      x={-42}
+                      y={-8}
+                      width={84}
+                      height={16}
+                      rx={4}
+                      fill="#1e3a8a"
+                      fillOpacity={0.92}
+                    />
+                    <text
+                      x={0}
+                      y={3}
+                      textAnchor="middle"
+                      className="font-mono-tabular fill-white text-[8.5px] font-bold"
+                    >
+                      {tankLabel}
+                    </text>
+                  </g>
+                </g>
+              );
+            })()}
+          </g>
+        )}
+
         {/* CAPA ESTRUCTURAL 2D (Paso 3): Malla secundaria, tensores, cables cal. 12 y postes numerados */}
         {showStructure && !metrics.isSelfIntersecting && (
           <g>
@@ -1198,8 +1351,8 @@ export function PlotCanvas2D({
               {structure.primaryWires.map((sp) => {
                 const a = worldToScreen(sp.from);
                 const b = worldToScreen(sp.to);
-                const isCritical = sp.status === 'critical';
-                const isWarning = sp.status === 'warning';
+                const isCritical = sp.status === 'critical' || unsafeSpanSet.has(sp.id);
+                const isWarning = !isCritical && sp.status === 'warning';
                 const mx = (a.x + b.x) * 0.5;
                 const my = (a.y + b.y) * 0.5;
                 return (
@@ -1244,8 +1397,8 @@ export function PlotCanvas2D({
             {structure.posts.map((post) => {
               const sp = worldToScreen(post.pos);
               const isHeavy = post.role === 'corner' || post.role === 'header';
-              const isCritical = post.status === 'critical';
-              const isWarning = post.status === 'warning';
+              const isCritical = post.status === 'critical' || unsafePostSet.has(post.id);
+              const isWarning = !isCritical && post.status === 'warning';
               const isSelected = selectedPostId === post.id;
               const postWorkStatus = fieldProgress
                 ? getFieldWorkStatus(fieldProgress, post.id)
@@ -1738,6 +1891,13 @@ export function PlotCanvas2D({
             <span>
               Estructura crítica: {structure.stats.criticalSpanCount} tramos ·{' '}
               {structure.stats.criticalPostCount} postes en rojo (agregar poste intermedio)
+            </span>
+          </div>
+        )}
+        {isPlacingTank && (
+          <div className="flex items-center gap-2 rounded-xl border border-blue-400 bg-blue-600/95 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
+            <span>
+              Haz clic sobre el plano 2D para ubicar el Tanque / Toma de agua (recalcula presión y tuberías al instante)
             </span>
           </div>
         )}

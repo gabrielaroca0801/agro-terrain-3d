@@ -1,8 +1,9 @@
-import { AlertTriangle, CheckCircle2, Construction, Layers, ShieldAlert, Weight } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Construction, Layers, Scissors, ShieldAlert, Weight } from 'lucide-react';
 import {
   CRITICAL_POST_LOAD_KG,
   CRITICAL_SPAN_LOAD_KG,
   RECOMMENDED_MAX_SPAN_M,
+  type StructuralEngineeringReport,
   type StructureConfig,
   type TrellisStructureSummary,
 } from '../structure';
@@ -14,6 +15,8 @@ interface StructurePanelProps {
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
   onChangeConfig: (patch: Partial<StructureConfig>) => void;
+  engineering?: StructuralEngineeringReport;
+  onOpenEngineeringModal?: () => void;
 }
 
 const ROLE_LABELS = {
@@ -29,6 +32,8 @@ export function StructurePanel({
   selectedPostId,
   onSelectPost,
   onChangeConfig,
+  engineering,
+  onOpenEngineeringModal,
 }: StructurePanelProps) {
   const { t } = useI18n();
   const { stats, alerts, posts } = structure;
@@ -80,6 +85,47 @@ export function StructurePanel({
             máx. poste{' '}
             <strong className="font-mono-tabular">{stats.maxPostLoadKg.toFixed(0)} kg</strong>.
           </span>
+        </div>
+      )}
+
+      {/* Acceso rápido Ingeniería Avanzada (Catenaria, Viento y Corte FFD - Bloque 7) */}
+      {engineering && onOpenEngineeringModal && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/55 p-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-extrabold text-amber-950">
+              <Scissors className="h-3.5 w-3.5 text-amber-800" />
+              <span>Catenaria, Viento y Corte de Varas</span>
+            </div>
+            {engineering.hasOverheadStructure && (
+              <span
+                className={`font-mono-tabular rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                  engineering.minSafetyFactor < 2.0
+                    ? 'bg-red-600 text-white'
+                    : 'bg-emerald-100 text-emerald-900'
+                }`}
+              >
+                FS {engineering.minSafetyFactor.toFixed(2)}
+              </span>
+            )}
+          </div>
+          {engineering.hasOverheadStructure ? (
+            <p className="font-mono-tabular mt-1 text-[11px] text-amber-950/90">
+              Tmáx {engineering.maxTensionKgf.toFixed(0)} kgf · Flecha {engineering.maxSagCm.toFixed(1)} cm ·{' '}
+              <strong>
+                {engineering.cuttingStock.totalCommercialPoles} varas ({engineering.cuttingStock.stockLengthM.toFixed(1)}m)
+              </strong>{' '}
+              ({engineering.cuttingStock.wastePercent.toFixed(1)}% desp.)
+            </p>
+          ) : (
+            <p className="mt-1 text-[11px] text-slate-600">{engineering.noStructureNotice}</p>
+          )}
+          <button
+            type="button"
+            onClick={onOpenEngineeringModal}
+            className="mt-2 w-full rounded-lg bg-amber-700 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-amber-800"
+          >
+            Abrir Ingeniería Avanzada y Despiece FFD
+          </button>
         </div>
       )}
 
