@@ -4,22 +4,26 @@ import {
   CheckCircle2,
   Compass,
   Droplets,
-  Info,
+  KeyRound,
   Loader2,
   Mountain,
   Pause,
   Play,
   Ruler,
-  Satellite,
   Sun,
   Trash2,
   Trees,
 } from 'lucide-react';
 import {
+  SMALL_PLOT_DEM_WARNING,
   SOLAR_SEASON_META,
   formatCardinalFromAzimuth,
   formatSolarHour,
+  isSatelliteElevationSource,
+  isSmallPlotForDem,
+  resolveElevationSourceId,
   type DiagonalChoice,
+  type ElevationSourceId,
   type ErosionAssessment,
   type ObstacleKind,
   type PolygonMetrics,
@@ -34,10 +38,12 @@ import {
 import { useI18n } from '../i18n';
 
 interface RealismPanelProps {
-  // 1. Pendiente, DEM Open-Meteo y erosión
+  // 1. Pendiente, motor DEM multi-fuente y erosión
   slopeConfig: TerrainSlopeConfig;
   onChangeSlopeConfig: (patch: Partial<TerrainSlopeConfig>) => void;
-  onFetchOpenMeteoDem: () => void;
+  onSelectElevationSource: (sourceId: ElevationSourceId) => void;
+  onChangeDemSmoothing: (smoothing: number) => void;
+  onOpenApiKeys: () => void;
   demLoading: boolean;
   demError: string | null;
   erosion: ErosionAssessment;
@@ -90,7 +96,9 @@ const OBSTACLE_META: Record<
 export function RealismPanel({
   slopeConfig,
   onChangeSlopeConfig,
-  onFetchOpenMeteoDem,
+  onSelectElevationSource,
+  onChangeDemSmoothing,
+  onOpenApiKeys,
   demLoading,
   demError,
   erosion,
@@ -172,123 +180,174 @@ export function RealismPanel({
             </h2>
           </div>
           <span className="font-mono-tabular rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-900">
-            {slopeConfig.mode === 'dem' && slopeConfig.demGrid
-              ? `${slopeConfig.demGrid.estimatedSlopeDeg}° (${slopeConfig.demGrid.estimatedSlopePct}%)`
-              : `${slopeConfig.slopeDeg}° (${(Math.tan((slopeConfig.slopeDeg * Math.PI) / 180) * 100).toFixed(0)}%)`}
+            {(() => {
+              const src = resolveElevationSourceId(slopeConfig);
+              if (src === 'flat') return '0° (0%)';
+              if (isSatelliteElevationSource(src) && slopeConfig.demGrid) {
+                return `${slopeConfig.demGrid.estimatedSlopeDeg}° (${slopeConfig.demGrid.estimatedSlopePct}%)`;
+              }
+              return `${slopeConfig.slopeDeg}° (${(Math.tan((slopeConfig.slopeDeg * Math.PI) / 180) * 100).toFixed(0)}%)`;
+            })()}
           </span>
         </div>
 
-        {/* Toggle Relieve Satelital (DEM) vs Pendiente Manual */}
-        <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 text-[11px] font-bold">
-          <button
-            type="button"
-            onClick={() => onChangeSlopeConfig({ mode: 'manual' })}
-            className={`rounded-md py-1.5 transition ${
-              (slopeConfig.mode ?? 'manual') === 'manual'
-                ? 'bg-white text-emerald-900 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {t('manualSlope')}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (slopeConfig.demGrid) {
-                onChangeSlopeConfig({ mode: 'dem' });
-              } else {
-                onFetchOpenMeteoDem();
-              }
-            }}
-            className={`inline-flex items-center justify-center gap-1 rounded-md py-1.5 transition ${
-              slopeConfig.mode === 'dem'
-                ? 'bg-sky-700 text-white shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Satellite className="h-3 w-3" />
-            <span>{t('demSlope')}</span>
-          </button>
-        </div>
-
-        {slopeConfig.mode === 'dem' || slopeConfig.demGrid ? (
-          <div className="mb-3 space-y-2 rounded-lg border border-sky-200 bg-sky-50/60 p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-sky-950">
-                Open-Meteo Elevation (gratis, sin API key)
-              </span>
-              <button
-                type="button"
-                disabled={demLoading}
-                onClick={onFetchOpenMeteoDem}
-                className="inline-flex items-center gap-1 rounded-md bg-sky-700 px-2 py-1 text-[10.5px] font-bold text-white transition hover:bg-sky-800 disabled:opacity-60"
-              >
-                {demLoading ? (
-                  <>
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    <span>Consultando...</span>
-                  </>
-                ) : (
-                  <span>{slopeConfig.demGrid ? 'Actualizar DEM' : 'Obtener altitud real'}</span>
-                )}
-              </button>
-            </div>
-
-            {slopeConfig.demGrid && (
-              <div className="grid grid-cols-3 gap-1.5 text-center font-mono-tabular">
-                <div className="rounded bg-white p-1.5 ring-1 ring-sky-200/80">
-                  <p className="text-[9.5px] text-slate-500">Altitud lote</p>
-                  <p className="text-xs font-extrabold text-sky-950">
-                    {Math.round(slopeConfig.demGrid.refElevationMsnm)} msnm
-                  </p>
-                </div>
-                <div className="rounded bg-white p-1.5 ring-1 ring-sky-200/80">
-                  <p className="text-[9.5px] text-slate-500">Desnivel ({slopeConfig.demGrid.cols}×{slopeConfig.demGrid.rows})</p>
-                  <p className="text-xs font-extrabold text-sky-950">
-                    {slopeConfig.demGrid.reliefM.toFixed(1)} m
-                  </p>
-                </div>
-                <div className="rounded bg-white p-1.5 ring-1 ring-sky-200/80">
-                  <p className="text-[9.5px] text-slate-500">Escorrentía</p>
-                  <p className="text-xs font-extrabold text-sky-950">
-                    {slopeConfig.demGrid.estimatedFallAzimuthDeg}°{' '}
-                    {formatCardinalFromAzimuth(slopeConfig.demGrid.estimatedFallAzimuthDeg)}
-                  </p>
-                </div>
+        {/* Selector de motor topográfico multi-fuente */}
+        {(() => {
+          const activeSource = resolveElevationSourceId(slopeConfig);
+          const isSat = isSatelliteElevationSource(activeSource);
+          const smallPlot = isSmallPlotForDem(metrics.bounds, metrics.areaM2);
+          return (
+            <>
+              <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 text-[11px] font-bold">
+                {(
+                  [
+                    { id: 'flat', label: 'Plano 0%' },
+                    { id: 'aws-terrarium', label: 'AWS 30m (Gratis)' },
+                    { id: 'maptiler-rgb', label: 'MapTiler RGB' },
+                    { id: 'manual', label: t('manualSlope') },
+                  ] as const
+                ).map((opt) => {
+                  const active =
+                    activeSource === opt.id ||
+                    (opt.id === 'aws-terrarium' && activeSource === 'open-meteo');
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={demLoading}
+                      onClick={() => onSelectElevationSource(opt.id)}
+                      className={`rounded-md px-1.5 py-1.5 transition ${
+                        active
+                          ? opt.id === 'flat' || opt.id === 'manual'
+                            ? 'bg-emerald-700 text-white shadow-2xs'
+                            : 'bg-sky-700 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
-            )}
 
-            {demError && (
-              <p className="rounded bg-red-50 px-2 py-1 text-[10.5px] font-semibold text-red-800">
-                {demError}
-              </p>
-            )}
+              {isSat && (
+                <div className="mb-3 space-y-2 rounded-lg border border-sky-200 bg-sky-50/60 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[11px] font-bold text-sky-950">
+                      {slopeConfig.demGrid?.sourceName ?? 'DEM Satelital'}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={onOpenApiKeys}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-amber-50"
+                      >
+                        <KeyRound className="h-3 w-3 text-amber-600" />
+                        <span>Keys</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={demLoading}
+                        onClick={() => onSelectElevationSource(activeSource)}
+                        className="inline-flex items-center gap-1 rounded-md bg-sky-700 px-2 py-1 text-[10.5px] font-bold text-white transition hover:bg-sky-800 disabled:opacity-60"
+                      >
+                        {demLoading ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            <span>...</span>
+                          </>
+                        ) : (
+                          <span>Actualizar</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
 
-            <div className="flex items-start gap-1.5 text-[10px] leading-snug text-sky-900/85">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-700" />
-              <span>
-                Aviso: los datos satelitales gratuitos tienen resolución de ~30 m (útiles para
-                altitud msnm y tendencia de ladera; en lotes pequeños puedes ajustar con Pendiente
-                Manual).
-              </span>
-            </div>
-          </div>
-        ) : (
-          <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-dashed border-sky-200 bg-sky-50/40 px-2.5 py-2 text-[10.5px] text-sky-900">
-            <span>Obtén altitudes reales (msnm) y relieve 3D automático (~30 m res.).</span>
-            <button
-              type="button"
-              disabled={demLoading}
-              onClick={onFetchOpenMeteoDem}
-              className="shrink-0 rounded-md bg-sky-700 px-2 py-1 text-[10.5px] font-bold text-white hover:bg-sky-800 disabled:opacity-60"
-            >
-              {demLoading ? 'Cargando...' : 'Cargar DEM'}
-            </button>
-          </div>
-        )}
+                  {/* Slider Suavizado DEM (0% a 100%) */}
+                  <div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-sky-950">Suavizado DEM</span>
+                      <span className="font-mono-tabular font-bold text-sky-900">
+                        {Math.round(slopeConfig.demSmoothing ?? 0)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Suavizado DEM en panel lateral"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={slopeConfig.demSmoothing ?? 0}
+                      onChange={(e) => onChangeDemSmoothing(Number(e.target.value))}
+                      className="mt-1 h-1.5 w-full cursor-pointer accent-sky-700"
+                    />
+                  </div>
 
-        {/* Controles de Pendiente Manual (siempre disponibles en modo manual) */}
-        {(slopeConfig.mode ?? 'manual') === 'manual' && (
+                  {slopeConfig.demGrid && (
+                    <div className="grid grid-cols-3 gap-1.5 text-center font-mono-tabular">
+                      <div className="rounded bg-white p-1.5 ring-1 ring-sky-200/80">
+                        <p className="text-[9px] text-slate-500">Min / Max</p>
+                        <p className="text-[10.5px] font-extrabold text-sky-950">
+                          {slopeConfig.demGrid.minMsnm.toFixed(0)}/{slopeConfig.demGrid.maxMsnm.toFixed(0)}m
+                        </p>
+                      </div>
+                      <div className="rounded bg-white p-1.5 ring-1 ring-sky-200/80">
+                        <p className="text-[9px] text-slate-500">Desnivel Δ</p>
+                        <p className="text-[10.5px] font-extrabold text-sky-950">
+                          {slopeConfig.demGrid.reliefM.toFixed(2)} m
+                        </p>
+                      </div>
+                      <div className="rounded bg-white p-1.5 ring-1 ring-sky-200/80">
+                        <p className="text-[9px] text-slate-500">Escorrentía</p>
+                        <p className="text-[10.5px] font-extrabold text-sky-950">
+                          {slopeConfig.demGrid.estimatedFallAzimuthDeg}°{' '}
+                          {formatCardinalFromAzimuth(slopeConfig.demGrid.estimatedFallAzimuthDeg)}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {smallPlot && (
+                    <div className="flex items-start gap-1.5 rounded-md border border-amber-300 bg-amber-50 p-2 text-[10px] leading-snug text-amber-950">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                      <span>{SMALL_PLOT_DEM_WARNING}</span>
+                    </div>
+                  )}
+
+                  {slopeConfig.demGrid?.attribution && (
+                    <p className="text-[9.5px] leading-tight text-sky-900/75">
+                      {slopeConfig.demGrid.resolutionLabel} · {slopeConfig.demGrid.attribution}
+                    </p>
+                  )}
+
+                  {demError && (
+                    <p className="rounded bg-red-50 px-2 py-1 text-[10.5px] font-semibold text-red-800">
+                      {demError}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {activeSource === 'flat' && (
+                <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/40 px-2.5 py-2 text-[10.5px] text-emerald-950">
+                  <span>
+                    Terreno plano 0% (escala 1:1). Ideal para lotes pequeños (&lt; 60 m) o terrazas.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenApiKeys}
+                    className="shrink-0 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[10px] font-bold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    API Keys
+                  </button>
+                </div>
+              )}
+            </>
+          );
+        })()}
+
+        {/* Controles de Pendiente Manual (solo cuando el motor activo es Manual) */}
+        {resolveElevationSourceId(slopeConfig) === 'manual' && (
           <>
         {/* Inclinación en grados */}
         <div>

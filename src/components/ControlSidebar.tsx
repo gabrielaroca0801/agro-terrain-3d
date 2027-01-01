@@ -15,6 +15,7 @@ import {
 import {
   SOTARA_PLOT_METADATA,
   formatCardinalFromAzimuth,
+  type ElevationSourceId,
   type ErosionAssessment,
   type GpsCoord,
   type ObstacleKind,
@@ -75,10 +76,12 @@ interface ControlSidebarProps {
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
   onChangeStructureConfig: (patch: Partial<StructureConfig>) => void;
-  // Realismo de terreno (Paso 5 + DEM Open-Meteo)
+  // Realismo de terreno (Paso 5 + Motor DEM multi-fuente)
   slopeConfig: TerrainSlopeConfig;
   onChangeSlopeConfig: (patch: Partial<TerrainSlopeConfig>) => void;
-  onFetchOpenMeteoDem: () => void;
+  onSelectElevationSource: (sourceId: ElevationSourceId) => void;
+  onChangeDemSmoothing: (smoothing: number) => void;
+  onOpenApiKeys: () => void;
   demLoading: boolean;
   demError: string | null;
   erosion: ErosionAssessment;
@@ -137,7 +140,9 @@ export function ControlSidebar({
   onChangeStructureConfig,
   slopeConfig,
   onChangeSlopeConfig,
-  onFetchOpenMeteoDem,
+  onSelectElevationSource,
+  onChangeDemSmoothing,
+  onOpenApiKeys,
   demLoading,
   demError,
   erosion,
@@ -266,7 +271,9 @@ export function ControlSidebar({
           <RealismPanel
             slopeConfig={slopeConfig}
             onChangeSlopeConfig={onChangeSlopeConfig}
-            onFetchOpenMeteoDem={onFetchOpenMeteoDem}
+            onSelectElevationSource={onSelectElevationSource}
+            onChangeDemSmoothing={onChangeDemSmoothing}
+            onOpenApiKeys={onOpenApiKeys}
             demLoading={demLoading}
             demError={demError}
             erosion={erosion}

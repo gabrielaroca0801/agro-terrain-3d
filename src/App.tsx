@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ApiKeysModal,
   ControlSidebar,
   DefineTerrainModal,
   HeaderBar,
@@ -20,14 +21,20 @@ import {
   SOTARA_PLOT_METADATA,
   adjustEdgeLength,
   assessRowErosionRisk,
+  computeBoundingBox,
   computePolygonMetrics,
   computeSolarPosition,
   createLocalFrame,
-  fetchOpenMeteoDemGrid,
+  fetchDemGridForPlot,
   gpsToLocal,
+  isSatelliteElevationSource,
+  isSmallPlotForDem,
   localToGps,
   polygonArea,
   reconstructQuadFromSidesAndDiagonal,
+  resolveElevationSourceId,
+  resmoothDemGrid,
+  type ElevationSourceId,
   type GpsCoord,
   type GpsVertexSeed,
   type LocalFrame,
@@ -187,10 +194,16 @@ export function App() {
   const [structureConfig, setStructureConfig] = useState<StructureConfig>(DEFAULT_STRUCTURE_CONFIG);
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
 
-  // Realismo de terreno: pendiente, DEM Open-Meteo, obstáculos y simulador solar
+  // Realismo de terreno: pendiente, motor DEM multi-fuente, obstáculos y simulador solar
   const [slopeConfig, setSlopeConfig] = useState<TerrainSlopeConfig>(DEFAULT_SLOPE_CONFIG);
   const [demLoading, setDemLoading] = useState(false);
   const [demError, setDemError] = useState<string | null>(null);
+  const [isApiKeysOpen, setIsApiKeysOpen] = useState(false);
+  const [apiKeyVersion, setApiKeyVersion] = useState(0);
+  const demAbortRef = useRef<AbortController | null>(null);
+  const lastFetchedDemKeyRef = useRef<string | null>(null);
+  const demSmoothingRef = useRef<number>(slopeConfig.demSmoothing ?? 0);
+  demSmoothingRef.current = slopeConfig.demSmoothing ?? 0;
   const [obstacles, setObstacles] = useState<TerrainObstacle[]>([]);
   const [placingObstacleKind, setPlacingObstacleKind] = useState<ObstacleKind | null>(null);
   const [solarConfig, setSolarConfig] = useState<SolarConfig>(DEFAULT_SOLAR_CONFIG);
@@ -428,6 +441,13 @@ export function App() {
     if (seeds.length < 3) return;
     const nextFrame = createLocalFrame(seeds[0].gps, seeds[1].gps);
     const nextLocal = seeds.map((s) => gpsToLocal(s.gps, nextFrame));
+    const nextBounds = computeBoundingBox(nextLocal);
+    const nextArea = polygonArea(nextLocal);
+    const nextIsSmall = isSmallPlotForDem(nextBounds, nextArea);
+
+    demAbortRef.current?.abort();
+    lastFetchedDemKeyRef.current = null;
+
     setPlotName(nextName);
     setIsSotaraExample(false);
     setVertexSeeds(seeds);
@@ -440,6 +460,16 @@ export function App() {
     setSelectedVertexIndex(null);
     setSelectedPlantKey(null);
     setSelectedPostId(null);
+    setDemError(null);
+
+    // Regla inteligente por defecto: lotes pequeños (< 60 m o < 2500 m²) inician en 'flat' (0%)
+    setSlopeConfig((prev) => ({
+      ...prev,
+      mode: 'manual',
+      sourceId: nextIsSmall ? 'flat' : resolveElevationSourceId(prev),
+      slopeDeg: nextIsSmall ? 0 : prev.slopeDeg,
+      demGrid: null,
+    }));
   }, []);
 
   const handleApplyTriangulation = useCallback(
@@ -509,26 +539,146 @@ export function App() {
     setCustomCrops((prev) => [...prev, profile]);
   }, []);
 
-  const handleFetchOpenMeteoDem = useCallback(async () => {
-    setDemLoading(true);
-    setDemError(null);
-    try {
-      const grid = await fetchOpenMeteoDemGrid(effectiveLocalPoints, metrics.centroid, frame);
+  const polygonGpsSignature = useMemo(
+    () => vertices.map((v) => `${v.gps.lat.toFixed(6)},${v.gps.lng.toFixed(6)}`).join(';'),
+    [vertices],
+  );
+
+  const runElevationFetch = useCallback(
+    async (sourceId: ElevationSourceId, smoothing: number) => {
+      demAbortRef.current?.abort();
+      const controller = new AbortController();
+      demAbortRef.current = controller;
+      const requestKey = `${sourceId}|${polygonGpsSignature}`;
+      lastFetchedDemKeyRef.current = requestKey;
+
+      setDemLoading(true);
+      setDemError(null);
+      try {
+        const grid = await fetchDemGridForPlot(
+          sourceId,
+          effectiveLocalPoints,
+          metrics.centroid,
+          frame,
+          { signal: controller.signal, smoothing },
+        );
+        if (controller.signal.aborted) return;
+        setSlopeConfig((prev) => ({
+          ...prev,
+          mode: 'dem',
+          sourceId,
+          demSmoothing: smoothing,
+          demGrid: grid,
+        }));
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (lastFetchedDemKeyRef.current === requestKey) {
+          lastFetchedDemKeyRef.current = null;
+        }
+        setDemError(
+          err instanceof Error
+            ? err.message
+            : 'No se pudo consultar la fuente de elevación. Verifica tu conexión.',
+        );
+      } finally {
+        if (demAbortRef.current === controller) {
+          setDemLoading(false);
+        }
+      }
+    },
+    [effectiveLocalPoints, frame, metrics.centroid, polygonGpsSignature],
+  );
+
+  const handleSelectElevationSource = useCallback(
+    (sourceId: ElevationSourceId) => {
+      setDemError(null);
+      if (sourceId === 'flat') {
+        demAbortRef.current?.abort();
+        setDemLoading(false);
+        setSlopeConfig((prev) => ({
+          ...prev,
+          mode: 'manual',
+          sourceId: 'flat',
+          slopeDeg: 0,
+        }));
+        return;
+      }
+
+      if (sourceId === 'manual') {
+        demAbortRef.current?.abort();
+        setDemLoading(false);
+        setSlopeConfig((prev) => ({
+          ...prev,
+          mode: 'manual',
+          sourceId: 'manual',
+        }));
+        return;
+      }
+
+      // Fuente satelital (AWS Terrarium / MapTiler RGB / Open-Meteo):
+      // Evita re-descargar si el polígono y la fuente ya están cargados en memoria
+      const targetKey = `${sourceId}|${polygonGpsSignature}`;
+      if (
+        lastFetchedDemKeyRef.current === targetKey &&
+        slopeConfig.demGrid &&
+        slopeConfig.demGrid.sourceId === sourceId
+      ) {
+        setSlopeConfig((prev) => ({
+          ...prev,
+          mode: 'dem',
+          sourceId,
+        }));
+        return;
+      }
+
       setSlopeConfig((prev) => ({
         ...prev,
         mode: 'dem',
-        demGrid: grid,
+        sourceId,
       }));
-    } catch (err) {
-      setDemError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo consultar Open-Meteo Elevation. Verifica tu conexión.',
-      );
-    } finally {
-      setDemLoading(false);
-    }
-  }, [effectiveLocalPoints, frame, metrics.centroid]);
+      void runElevationFetch(sourceId, slopeConfig.demSmoothing ?? 0);
+    },
+    [polygonGpsSignature, runElevationFetch, slopeConfig.demGrid, slopeConfig.demSmoothing],
+  );
+
+  // Suavizado DEM instantáneo en memoria (CERO peticiones de red)
+  const handleChangeDemSmoothing = useCallback(
+    (smoothing: number) => {
+      setSlopeConfig((prev) => {
+        if (!prev.demGrid) {
+          return { ...prev, demSmoothing: smoothing };
+        }
+        return {
+          ...prev,
+          demSmoothing: smoothing,
+          demGrid: resmoothDemGrid(prev.demGrid, smoothing, metrics.centroid, frame),
+        };
+      });
+    },
+    [frame, metrics.centroid],
+  );
+
+  // Si el usuario mueve un vértice del polígono mientras tiene activo un motor satelital,
+  // re-muestrea suavemente con debounce de 350ms y cancelación AbortController.
+  // Cambiar plantas, postes, sombras o sol JAMÁS dispara descargas.
+  const activeElevationSource = resolveElevationSourceId(slopeConfig);
+  useEffect(() => {
+    if (!isSatelliteElevationSource(activeElevationSource)) return;
+    const expectedKey = `${activeElevationSource}|${polygonGpsSignature}`;
+    if (lastFetchedDemKeyRef.current === expectedKey) return;
+
+    const timer = window.setTimeout(() => {
+      void runElevationFetch(activeElevationSource, demSmoothingRef.current);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeElevationSource, polygonGpsSignature, runElevationFetch]);
+
+  // Limpiar cualquier descarga en curso al desmontar
+  useEffect(() => {
+    return () => {
+      demAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleAlignRowsToContour = useCallback((recommendedAngleDeg: number) => {
     setPlantingConfig((prev) => ({
@@ -664,6 +814,9 @@ export function App() {
     setPlantOverrides({});
     setStructureConfig(DEFAULT_STRUCTURE_CONFIG);
     setSlopeConfig(DEFAULT_SLOPE_CONFIG);
+    demAbortRef.current?.abort();
+    lastFetchedDemKeyRef.current = null;
+    setDemLoading(false);
     setDemError(null);
     setObstacles([]);
     setPlacingObstacleKind(null);
@@ -975,6 +1128,7 @@ export function App() {
         canInstallPwa={installPromptEvent !== null}
         onInstallPwa={handleInstallPwa}
         onOpenPlotManager={() => setIsPlotManagerOpen(true)}
+        onOpenApiKeys={() => setIsApiKeysOpen(true)}
         onOpenDefineTerrain={() => setIsDefineTerrainOpen(true)}
         onLoadSotaraExample={handleResetAll}
         viewMode={viewMode}
@@ -1049,7 +1203,9 @@ export function App() {
             onChangeStructureConfig={handleChangeStructureConfig}
             slopeConfig={slopeConfig}
             onChangeSlopeConfig={handleChangeSlopeConfig}
-            onFetchOpenMeteoDem={handleFetchOpenMeteoDem}
+            onSelectElevationSource={handleSelectElevationSource}
+            onChangeDemSmoothing={handleChangeDemSmoothing}
+            onOpenApiKeys={() => setIsApiKeysOpen(true)}
             demLoading={demLoading}
             demError={demError}
             erosion={erosion}
@@ -1173,6 +1329,13 @@ export function App() {
                   plantingLayout={plantingLayout}
                   structure={structure}
                   slopeConfig={slopeConfig}
+                  onSelectElevationSource={handleSelectElevationSource}
+                  onChangeSlopeConfig={handleChangeSlopeConfig}
+                  onChangeDemSmoothing={handleChangeDemSmoothing}
+                  onOpenApiKeys={() => setIsApiKeysOpen(true)}
+                  demLoading={demLoading}
+                  demError={demError}
+                  apiKeyVersion={apiKeyVersion}
                   obstacles={obstacles}
                   solarConfig={solarConfig}
                   solarPos={solarPos}
@@ -1210,6 +1373,18 @@ export function App() {
         onDuplicatePlot={handleDuplicatePlot}
         onRenamePlot={handleRenamePlot}
         onDeletePlot={handleDeletePlot}
+      />
+      <ApiKeysModal
+        isOpen={isApiKeysOpen}
+        onClose={() => setIsApiKeysOpen(false)}
+        onKeysChanged={() => {
+          setApiKeyVersion((v) => v + 1);
+          // Si MapTiler estaba activo (posiblemente en fallback), invalidar clave para refrescar
+          if (resolveElevationSourceId(slopeConfig) === 'maptiler-rgb') {
+            lastFetchedDemKeyRef.current = null;
+            void runElevationFetch('maptiler-rgb', slopeConfig.demSmoothing ?? 0);
+          }
+        }}
       />
     </div>
   );

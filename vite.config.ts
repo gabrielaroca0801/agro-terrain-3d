@@ -60,6 +60,21 @@ export default defineConfig({
             },
           },
           {
+            urlPattern:
+              /^https:\/\/(s3\.amazonaws\.com\/elevation-tiles-prod\/terrarium|api\.maptiler\.com\/tiles\/terrain-rgb-v2)\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'agro-dem-tiles-v1',
+              expiration: {
+                maxEntries: 120,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
             urlPattern: /^https:\/\/api\.open-meteo\.com\/v1\/elevation.*/i,
             handler: 'NetworkFirst',
             options: {

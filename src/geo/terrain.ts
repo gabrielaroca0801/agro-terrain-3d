@@ -1,4 +1,5 @@
 import { sampleDemRelativeElevation } from './elevationDem';
+import type { ElevationSourceId } from './elevation/types';
 import type {
   LocalFrame,
   Point2D,
@@ -16,11 +17,34 @@ const RAD_TO_DEG = 180 / Math.PI;
 
 export const DEFAULT_SLOPE_CONFIG: TerrainSlopeConfig = {
   mode: 'manual',
+  sourceId: 'flat',
+  demSmoothing: 0,
   slopeDeg: 0,
   fallAzimuthDeg: 180, // Caída hacia el Sur por defecto
   roofMode: 'parallel',
   demGrid: null,
 };
+
+/**
+ * Resuelve el motor topográfico activo garantizando compatibilidad retroactiva
+ * con escenarios guardados antes del Bloque 1.
+ */
+export function resolveElevationSourceId(slope: TerrainSlopeConfig): ElevationSourceId {
+  if (slope.sourceId) {
+    if (slope.sourceId === 'flat' && slope.slopeDeg > 0.01) {
+      return 'manual';
+    }
+    return slope.sourceId;
+  }
+  if (slope.mode === 'dem' && slope.demGrid) {
+    return slope.demGrid.sourceId ?? 'aws-terrarium';
+  }
+  return slope.slopeDeg > 0.01 ? 'manual' : 'flat';
+}
+
+export function isSatelliteElevationSource(sourceId: ElevationSourceId): boolean {
+  return sourceId !== 'flat' && sourceId !== 'manual';
+}
 
 export const DEFAULT_SOLAR_CONFIG: SolarConfig = {
   hourOfDay: 10.0,
@@ -78,7 +102,15 @@ export function getEffectiveSlopeStats(slope: TerrainSlopeConfig): {
   fallAzimuthDeg: number;
   isDemActive: boolean;
 } {
-  if (slope.mode === 'dem' && slope.demGrid) {
+  const src = resolveElevationSourceId(slope);
+  if (src === 'flat') {
+    return {
+      slopeDeg: 0,
+      fallAzimuthDeg: slope.fallAzimuthDeg,
+      isDemActive: false,
+    };
+  }
+  if ((src !== 'manual' || slope.mode === 'dem') && slope.demGrid) {
     return {
       slopeDeg: slope.demGrid.estimatedSlopeDeg,
       fallAzimuthDeg: slope.demGrid.estimatedFallAzimuthDeg,
@@ -93,9 +125,10 @@ export function getEffectiveSlopeStats(slope: TerrainSlopeConfig): {
 }
 
 /**
- * Elevación del terreno en metros (Y arriba en 3D) respecto a `refPoint` (centroide del lote).
- * Usa interpolación bilineal sobre el DEM real de Open-Meteo cuando mode === 'dem',
- * o plano inclinado manual en caso contrario.
+ * Elevación del terreno en metros (Y arriba en 3D, escala estricta 1:1) respecto a `refPoint` (centroide).
+ * - 'flat': siempre 0 m.
+ * - Fuentes DEM ('aws-terrarium', 'maptiler-rgb', 'open-meteo', ...): interpolación bilineal 1:1 sobre demGrid.
+ * - 'manual': plano inclinado exacto según slopeDeg y fallAzimuthDeg.
  */
 export function getTerrainElevation(
   point: Point2D,
@@ -103,8 +136,10 @@ export function getTerrainElevation(
   frame: LocalFrame,
   slope: TerrainSlopeConfig,
 ): number {
-  if (slope.mode === 'dem' && slope.demGrid) {
-    return sampleDemRelativeElevation(point, slope.demGrid);
+  const src = resolveElevationSourceId(slope);
+  if (src === 'flat') return 0;
+  if (src !== 'manual') {
+    return slope.demGrid ? sampleDemRelativeElevation(point, slope.demGrid) : 0;
   }
   if (slope.slopeDeg <= 0.01) return 0;
   const down = getDownhillVectorLocal(slope.fallAzimuthDeg, frame);
@@ -121,8 +156,10 @@ export function getMaxTerrainElevation(
   frame: LocalFrame,
   slope: TerrainSlopeConfig,
 ): number {
-  const isDem = slope.mode === 'dem' && Boolean(slope.demGrid);
-  if ((!isDem && slope.slopeDeg <= 0.01) || polygon.length === 0) return 0;
+  const src = resolveElevationSourceId(slope);
+  if (src === 'flat' || polygon.length === 0) return 0;
+  const isDem = src !== 'manual' && Boolean(slope.demGrid);
+  if (!isDem && slope.slopeDeg <= 0.01) return 0;
   let maxY = -Infinity;
   for (const pt of polygon) {
     const y = getTerrainElevation(pt, refPoint, frame, slope);
@@ -142,7 +179,9 @@ export function getRoofElevation(
   slope: TerrainSlopeConfig,
   canopyHeightM: number,
 ): number {
-  const isDem = slope.mode === 'dem' && Boolean(slope.demGrid);
+  const src = resolveElevationSourceId(slope);
+  if (src === 'flat') return canopyHeightM;
+  const isDem = src !== 'manual' && Boolean(slope.demGrid);
   if (!isDem && slope.slopeDeg <= 0.01) return canopyHeightM;
   if (slope.roofMode === 'level') {
     return maxGroundY + canopyHeightM;

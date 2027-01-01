@@ -306,6 +306,8 @@ export function buildDefaultSeedScenarios(): StoredPlotScenario[] {
         },
         slopeConfig: {
           ...DEFAULT_SLOPE_CONFIG,
+          mode: 'manual',
+          sourceId: 'manual',
           slopeDeg: 12,
           fallAzimuthDeg: 205,
         },

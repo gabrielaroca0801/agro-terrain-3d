@@ -1,6 +1,17 @@
+import {
+  applyElevationGridSmoothing,
+  sampleElevationGrid,
+  type ElevationSourceId,
+  type LatLngPoint,
+} from './elevation';
+import { computeBoundingBox, polygonArea } from './geometry';
 import { getLocalVectorAzimuthDeg, localToGps } from './projection';
-import { computeBoundingBox } from './geometry';
-import type { LocalFrame, Point2D } from './types';
+import type { BoundingBox2D, LocalFrame, Point2D } from './types';
+
+export const SMALL_PLOT_MAX_SIDE_M = 60;
+export const SMALL_PLOT_MIN_AREA_M2 = 2500;
+export const SMALL_PLOT_DEM_WARNING =
+  "Lote pequeño (< 60 m): los píxeles satelitales de ~30 m pueden arrastrar pendientes de laderas o quebradas vecinas. Usa 'Plano 0%' o 'Manual' para precisión real.";
 
 export interface DemElevationGrid {
   cols: number;
@@ -11,6 +22,8 @@ export interface DemElevationGrid {
   maxY: number;
   /** Altitudes reales sobre el nivel del mar (msnm), ordenadas fila por fila (row * cols + col) */
   elevationsMsnm: number[];
+  /** Muestra cruda antes de aplicar suavizado (permite mover slider Suavizado DEM sin re-descargar) */
+  rawElevationsMsnm?: number[];
   /** Altitud de referencia (msnm) en el centroide del lote (= 0 m relativo en 3D) */
   refElevationMsnm: number;
   minMsnm: number;
@@ -22,10 +35,29 @@ export interface DemElevationGrid {
   /** Dirección geográfica (azimut 0-360°) de la escorrentía cuesta abajo */
   estimatedFallAzimuthDeg: number;
   fetchedAt: string;
+  /** Metadatos del motor multi-fuente (Bloque 1) */
+  sourceId?: ElevationSourceId;
+  sourceName?: string;
+  resolutionLabel?: string;
+  attribution?: string;
+  warning?: string;
+  fallbackUsed?: boolean;
+  smoothing?: number;
+  isSmallPlot?: boolean;
 }
 
 /**
- * Interpolación bilineal suave sobre la cuadrícula DEM descargada.
+ * Regla inteligente para lotes pequeños:
+ * Si el lado mayor del bounding box < 60 m o el área total < 2500 m²,
+ * se recomienda iniciar en 'flat' (0%) y mostrar aviso discreto si el usuario activa DEM satelital.
+ */
+export function isSmallPlotForDem(bounds: BoundingBox2D, areaM2: number): boolean {
+  const maxSide = Math.max(bounds.width, bounds.height);
+  return maxSide < SMALL_PLOT_MAX_SIDE_M || areaM2 < SMALL_PLOT_MIN_AREA_M2;
+}
+
+/**
+ * Interpolación bilineal suave sobre la cuadrícula DEM descargada (escala vertical estricta 1:1 en metros).
  * Devuelve la elevación relativa (en metros) respecto al centroide del lote.
  */
 export function sampleDemRelativeElevation(point: Point2D, dem: DemElevationGrid): number {
@@ -54,7 +86,7 @@ export function sampleDemRelativeElevation(point: Point2D, dem: DemElevationGrid
 
 /**
  * Ajusta un plano z = a*x + b*y + c por mínimos cuadrados sobre las muestras DEM
- * para derivar la pendiente promedio (%) y la dirección de escorrentía real.
+ * para derivar la pendiente promedio (%) y la dirección de escorrentía real en escala 1:1.
  */
 export function buildDemGridFromSamples(
   cols: number,
@@ -66,6 +98,20 @@ export function buildDemGridFromSamples(
   elevationsMsnm: number[],
   centroid: Point2D,
   frame: LocalFrame,
+  meta?: Partial<
+    Pick<
+      DemElevationGrid,
+      | 'rawElevationsMsnm'
+      | 'sourceId'
+      | 'sourceName'
+      | 'resolutionLabel'
+      | 'attribution'
+      | 'warning'
+      | 'fallbackUsed'
+      | 'smoothing'
+      | 'isSmallPlot'
+    >
+  >,
 ): DemElevationGrid {
   const n = elevationsMsnm.length;
   let minMsnm = Infinity;
@@ -143,14 +189,23 @@ export function buildDemGridFromSamples(
     minY,
     maxY,
     elevationsMsnm,
+    rawElevationsMsnm: meta?.rawElevationsMsnm ?? elevationsMsnm,
     refElevationMsnm: meanZ,
-    minMsnm: Number(minMsnm.toFixed(1)),
-    maxMsnm: Number(maxMsnm.toFixed(1)),
-    reliefM: Number((maxMsnm - minMsnm).toFixed(1)),
+    minMsnm: Number(minMsnm.toFixed(2)),
+    maxMsnm: Number(maxMsnm.toFixed(2)),
+    reliefM: Number(Math.max(0, maxMsnm - minMsnm).toFixed(2)),
     estimatedSlopeDeg,
     estimatedSlopePct,
     estimatedFallAzimuthDeg,
     fetchedAt: new Date().toISOString(),
+    sourceId: meta?.sourceId,
+    sourceName: meta?.sourceName,
+    resolutionLabel: meta?.resolutionLabel,
+    attribution: meta?.attribution,
+    warning: meta?.warning,
+    fallbackUsed: meta?.fallbackUsed,
+    smoothing: meta?.smoothing ?? 0,
+    isSmallPlot: meta?.isSmallPlot,
   };
 
   // Centrar elevación de referencia exactamente en el centroide del lote
@@ -160,67 +215,133 @@ export function buildDemGridFromSamples(
 }
 
 /**
- * Consulta la API gratuita y sin API key de Open-Meteo Elevation (SRTM/Copernicus ~30 m)
- * sobre una cuadrícula de muestreo de 5x5 o 7x7 puntos alrededor del lote.
+ * Re-aplica suavizado gaussiano (0–100%) sobre una cuadrícula DEM ya descargada,
+ * en memoria local y sin realizar ninguna petición de red.
  */
-export async function fetchOpenMeteoDemGrid(
+export function resmoothDemGrid(
+  dem: DemElevationGrid,
+  smoothingPercent: number,
+  centroid: Point2D,
+  frame: LocalFrame,
+): DemElevationGrid {
+  const raw = dem.rawElevationsMsnm ?? dem.elevationsMsnm;
+  const smoothed = applyElevationGridSmoothing(raw, dem.cols, dem.rows, smoothingPercent);
+  return buildDemGridFromSamples(
+    dem.cols,
+    dem.rows,
+    dem.minX,
+    dem.maxX,
+    dem.minY,
+    dem.maxY,
+    smoothed,
+    centroid,
+    frame,
+    {
+      rawElevationsMsnm: raw,
+      sourceId: dem.sourceId,
+      sourceName: dem.sourceName,
+      resolutionLabel: dem.resolutionLabel,
+      attribution: dem.attribution,
+      warning: dem.warning,
+      fallbackUsed: dem.fallbackUsed,
+      smoothing: smoothingPercent,
+      isSmallPlot: dem.isSmallPlot,
+    },
+  );
+}
+
+/**
+ * Muestrea el relieve real exclusivamente dentro del bounding box del polígono
+ * (con un margen ajustado <= 2 m, nunca padding exagerado que capture barrancos vecinos).
+ */
+export async function fetchDemGridForPlot(
+  sourceId: ElevationSourceId,
   polygon: Point2D[],
   centroid: Point2D,
   frame: LocalFrame,
+  options?: { signal?: AbortSignal; smoothing?: number },
 ): Promise<DemElevationGrid> {
   const bounds = computeBoundingBox(polygon);
+  const areaM2 = polygonArea(polygon);
   const maxDim = Math.max(bounds.width, bounds.height);
-  // 5x5 para lotes pequeños/medianos, 7x7 para lotes grandes (> 60 m)
-  const gridSize = maxDim > 60 ? 7 : 5;
-  // Margen mínimo de 25 m para capturar tendencia de ladera incluso en lotes < 1 ha (resolución DEM ~30 m)
-  const pad = Math.max(25, maxDim * 0.35);
+  const smallPlot = isSmallPlotForDem(bounds, areaM2);
+
+  // Grilla 9×9 (81 puntos: <= límite 100 de respaldo Open-Meteo y alta suavidad bilineal en tiles)
+  const gridSize = maxDim > 80 ? 11 : 9;
+  // Margen estricto de máximo 2.0 m alrededor del polígono real
+  const pad = Math.min(2.0, Math.max(0.5, maxDim * 0.04));
 
   const minX = bounds.minX - pad;
   const maxX = bounds.maxX + pad;
   const minY = bounds.minY - pad;
   const maxY = bounds.maxY + pad;
 
-  const lats: string[] = [];
-  const lngs: string[] = [];
-
+  const points: LatLngPoint[] = [];
   for (let r = 0; r < gridSize; r++) {
     const ty = r / (gridSize - 1);
     const py = minY + ty * (maxY - minY);
     for (let c = 0; c < gridSize; c++) {
       const tx = c / (gridSize - 1);
       const px = minX + tx * (maxX - minX);
-      const gps = localToGps({ x: px, y: py }, frame);
-      lats.push(gps.lat.toFixed(6));
-      lngs.push(gps.lng.toFixed(6));
+      points.push(localToGps({ x: px, y: py }, frame));
     }
   }
 
-  const url = `https://api.open-meteo.com/v1/elevation?latitude=${lats.join(',')}&longitude=${lngs.join(',')}`;
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 10000);
+  // Muestrear primero en crudo (smoothing: 0) para conservar rawElevationsMsnm y permitir
+  // ajustar el slider de suavizado al instante sin re-descargar tiles.
+  const rawResult = await sampleElevationGrid(sourceId, points, {
+    signal: options?.signal,
+    smoothing: 0,
+    cols: gridSize,
+    rows: gridSize,
+  });
 
-  try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) {
-      throw new Error(`Open-Meteo respondió con estado ${response.status}`);
-    }
-    const json = (await response.json()) as { elevation?: number[] };
-    if (!Array.isArray(json.elevation) || json.elevation.length !== gridSize * gridSize) {
-      throw new Error('Respuesta inesperada de altitudes en Open-Meteo.');
-    }
+  const smoothing = Math.max(0, Math.min(100, options?.smoothing ?? 0));
+  const finalElevations =
+    smoothing > 0
+      ? applyElevationGridSmoothing(rawResult.elevations, gridSize, gridSize, smoothing)
+      : rawResult.elevations;
 
-    return buildDemGridFromSamples(
-      gridSize,
-      gridSize,
-      minX,
-      maxX,
-      minY,
-      maxY,
-      json.elevation,
-      centroid,
-      frame,
-    );
-  } finally {
-    window.clearTimeout(timer);
-  }
+  const isSatelliteResult =
+    rawResult.sourceId !== 'flat' && rawResult.sourceId !== 'manual';
+
+  const warningParts: string[] = [];
+  if (rawResult.warning) warningParts.push(rawResult.warning);
+  if (smallPlot && isSatelliteResult) warningParts.push(SMALL_PLOT_DEM_WARNING);
+
+  return buildDemGridFromSamples(
+    gridSize,
+    gridSize,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    finalElevations,
+    centroid,
+    frame,
+    {
+      rawElevationsMsnm: rawResult.elevations,
+      sourceId: rawResult.sourceId,
+      sourceName: rawResult.sourceName,
+      resolutionLabel: rawResult.resolutionLabel,
+      attribution: rawResult.attribution,
+      warning: warningParts.length > 0 ? warningParts.join(' ') : undefined,
+      fallbackUsed: rawResult.fallbackUsed,
+      smoothing,
+      isSmallPlot: smallPlot,
+    },
+  );
+}
+
+/**
+ * Alias de compatibilidad retroactiva: consulta ahora el motor multi-fuente usando AWS Terrarium
+ * (con respaldo automático Open-Meteo).
+ */
+export async function fetchOpenMeteoDemGrid(
+  polygon: Point2D[],
+  centroid: Point2D,
+  frame: LocalFrame,
+  options?: { signal?: AbortSignal; smoothing?: number },
+): Promise<DemElevationGrid> {
+  return fetchDemGridForPlot('aws-terrarium', polygon, centroid, frame, options);
 }

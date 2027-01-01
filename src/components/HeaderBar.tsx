@@ -9,6 +9,7 @@ import {
   FolderKanban,
   Globe,
   Grid,
+  KeyRound,
   Map,
   Pentagon,
   RotateCcw,
@@ -31,6 +32,7 @@ interface HeaderBarProps {
   canInstallPwa: boolean;
   onInstallPwa: () => void;
   onOpenPlotManager: () => void;
+  onOpenApiKeys: () => void;
   onOpenDefineTerrain: () => void;
   onLoadSotaraExample: () => void;
   viewMode: ViewMode;
@@ -62,6 +64,7 @@ export function HeaderBar({
   canInstallPwa,
   onInstallPwa,
   onOpenPlotManager,
+  onOpenApiKeys,
   onOpenDefineTerrain,
   onLoadSotaraExample,
   viewMode,
@@ -256,6 +259,16 @@ export function HeaderBar({
             <span>{t('installApp')}</span>
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={onOpenApiKeys}
+          title="Configurar API Keys gratuitas ($0) para MapTiler y OpenTopography"
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+        >
+          <KeyRound className="h-3.5 w-3.5 text-amber-600" />
+          <span className="hidden 2xl:inline">API Keys ($0)</span>
+        </button>
 
         <button
           type="button"

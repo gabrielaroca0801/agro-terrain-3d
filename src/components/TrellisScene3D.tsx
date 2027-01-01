@@ -5,26 +5,38 @@ import * as THREE from 'three';
 import {
   Activity,
   AlertTriangle,
-  Compass,
+  ChevronDown,
+  ChevronUp,
   Eye,
   Footprints,
+  KeyRound,
+  Loader2,
+  Mountain,
   Orbit,
   Pause,
   Play,
   RotateCcw,
   Satellite,
   Sun,
+  X,
 } from 'lucide-react';
 import {
+  SMALL_PLOT_DEM_WARNING,
   computeVertexUvOnTileGrid,
   fetchEsriSatelliteCanvas,
+  formatCardinalFromAzimuth,
   formatSolarHour,
+  getApiKeyStatus,
   getEffectiveSlopeStats,
   getMaxTerrainElevation,
   getRoofElevation,
   getTerrainElevation,
+  isSatelliteElevationSource,
+  isSmallPlotForDem,
   localToGps,
+  resolveElevationSourceId,
   shiftGpsByMeters,
+  type ElevationSourceId,
   type LocalFrame,
   type PlotVertex,
   type Point2D,
@@ -64,6 +76,13 @@ interface TrellisScene3DProps {
   plantingLayout: PlantingLayoutResult;
   structure: TrellisStructureSummary;
   slopeConfig: TerrainSlopeConfig;
+  onSelectElevationSource: (sourceId: ElevationSourceId) => void;
+  onChangeSlopeConfig: (patch: Partial<TerrainSlopeConfig>) => void;
+  onChangeDemSmoothing: (smoothing: number) => void;
+  onOpenApiKeys: () => void;
+  demLoading?: boolean;
+  demError?: string | null;
+  apiKeyVersion?: number;
   obstacles: TerrainObstacle[];
   solarConfig: SolarConfig;
   solarPos: SolarPositionResult;
@@ -129,7 +148,45 @@ function PerformanceProbe({
 }
 
 /**
- * Terreno inclinado real con Textura Satelital opcional (CanvasTexture) y limpieza .dispose().
+ * Subdivide triángulos por puntos medios para que cualquier polígono N-vértices
+ * (convexo o cóncavo) tenga vértices interiores reales que sigan el relieve DEM 1:1.
+ */
+function subdivideFlatTriangles(source: THREE.BufferGeometry, levels: number): THREE.BufferGeometry {
+  const nonIndexed = source.index ? source.toNonIndexed() : source.clone();
+  let coords = Array.from(nonIndexed.attributes.position.array as Float32Array);
+  nonIndexed.dispose();
+
+  for (let lv = 0; lv < levels; lv++) {
+    // Limitar crecimiento en polígonos de muchos vértices para mantener 60 FPS
+    if (coords.length / 9 > 260) break;
+    const next: number[] = [];
+    for (let i = 0; i < coords.length; i += 9) {
+      const ax = coords[i], ay = coords[i + 1], az = coords[i + 2];
+      const bx = coords[i + 3], by = coords[i + 4], bz = coords[i + 5];
+      const cx = coords[i + 6], cy = coords[i + 7], cz = coords[i + 8];
+
+      const abx = (ax + bx) * 0.5, aby = (ay + by) * 0.5, abz = (az + bz) * 0.5;
+      const bcx = (bx + cx) * 0.5, bcy = (by + cy) * 0.5, bcz = (bz + cz) * 0.5;
+      const cax = (cx + ax) * 0.5, cay = (cy + ay) * 0.5, caz = (cz + az) * 0.5;
+
+      next.push(
+        ax, ay, az, abx, aby, abz, cax, cay, caz,
+        abx, aby, abz, bx, by, bz, bcx, bcy, bcz,
+        cax, cay, caz, bcx, bcy, bcz, cx, cy, cz,
+        abx, aby, abz, bcx, bcy, bcz, cax, cay, caz,
+      );
+    }
+    coords = next;
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(coords, 3));
+  return out;
+}
+
+/**
+ * Terreno 3D a escala vertical estricta 1:1 (1 unidad Three.js = 1 metro real),
+ * con Textura Satelital opcional (CanvasTexture) y limpieza .dispose().
  */
 function PlotTerrainMesh({
   vertices,
@@ -152,17 +209,24 @@ function PlotTerrainMesh({
   satAlignment: SatelliteAlignmentOffset;
   enableShadows: boolean;
 }) {
+  const activeSource = resolveElevationSourceId(slopeConfig);
+  const isSatDem = isSatelliteElevationSource(activeSource) && Boolean(slopeConfig.demGrid);
+
   const { plotGeo, meadowGeo, satPatchGeo } = useMemo(() => {
     let pGeo: THREE.BufferGeometry | null = null;
     if (vertices.length >= 3) {
       const shape = new THREE.Shape();
+      // Shape vive en XY; tras rotateX(-PI/2), (x, -y, 0) -> (x, 0, +y) correspondiendo 1:1 a (local.x, local.y)
       shape.moveTo(vertices[0].pos.x, -vertices[0].pos.y);
       for (let i = 1; i < vertices.length; i++) {
         shape.lineTo(vertices[i].pos.x, -vertices[i].pos.y);
       }
       shape.closePath();
-      const sg = new THREE.ShapeGeometry(shape, slopeConfig.mode === 'dem' ? 8 : 4);
-      sg.rotateX(-Math.PI / 2);
+      const rawShapeGeo = new THREE.ShapeGeometry(shape, 1);
+      rawShapeGeo.rotateX(-Math.PI / 2);
+      const sg = subdivideFlatTriangles(rawShapeGeo, isSatDem ? 3 : 2);
+      rawShapeGeo.dispose();
+
       const posAttr = sg.attributes.position;
       for (let i = 0; i < posAttr.count; i++) {
         const vx = posAttr.getX(i);
@@ -175,7 +239,7 @@ function PlotTerrainMesh({
       pGeo = sg;
     }
 
-    const segs = slopeConfig.mode === 'dem' ? 32 : 20;
+    const segs = isSatDem ? 40 : 20;
     const mGeo = new THREE.PlaneGeometry(160, 160, segs, segs);
     mGeo.rotateX(-Math.PI / 2);
     const mPos = mGeo.attributes.position;
@@ -190,7 +254,8 @@ function PlotTerrainMesh({
 
     let patchGeo: THREE.BufferGeometry | null = null;
     if (satData) {
-      const pg = new THREE.PlaneGeometry(72, 72, 20, 20);
+      const pSegs = isSatDem ? 32 : 20;
+      const pg = new THREE.PlaneGeometry(72, 72, pSegs, pSegs);
       pg.rotateX(-Math.PI / 2);
       const pPos = pg.attributes.position;
       const pUvs = new Float32Array(pPos.count * 2);
@@ -211,7 +276,7 @@ function PlotTerrainMesh({
     }
 
     return { plotGeo: pGeo, meadowGeo: mGeo, satPatchGeo: patchGeo };
-  }, [centroid, frame, satAlignment, satData, slopeConfig, vertices]);
+  }, [centroid, frame, isSatDem, satAlignment, satData, slopeConfig, vertices]);
 
   useEffect(() => {
     return () => {
@@ -1025,6 +1090,13 @@ export function TrellisScene3D({
   plantingLayout,
   structure,
   slopeConfig,
+  onSelectElevationSource,
+  onChangeSlopeConfig,
+  onChangeDemSmoothing,
+  onOpenApiKeys,
+  demLoading = false,
+  demError = null,
+  apiKeyVersion = 0,
   obstacles,
   solarConfig,
   solarPos,
@@ -1040,6 +1112,7 @@ export function TrellisScene3D({
   const [showUnderground, setShowUnderground] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
   const [showPerfHud, setShowPerfHud] = useState(true);
+  const [isReliefPanelOpen, setIsReliefPanelOpen] = useState(false);
   const [perfStats, setPerfStats] = useState<PerfStats>({
     fps: 60,
     drawCalls: 0,
@@ -1472,50 +1545,359 @@ export function TrellisScene3D({
         )}
       </div>
 
-      {/* Controles inferiores de cámara 3D */}
-      <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/90 bg-white/94 px-3 py-1.5 text-[11px] text-slate-600 shadow-xs backdrop-blur-xs">
-          {cameraMode === 'orbit' ? (
-            <>
-              <Compass className="h-3.5 w-3.5 text-emerald-700" />
-              <span>
-                {slopeConfig.mode === 'dem' && slopeConfig.demGrid
-                  ? `Relieve DEM (${Math.round(slopeConfig.demGrid.refElevationMsnm)} msnm · ${slopeConfig.demGrid.estimatedSlopePct.toFixed(0)}%)`
-                  : `Pendiente ${getEffectiveSlopeStats(slopeConfig).slopeDeg}° (${slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'})`}{' '}
-                · Sol {solarPos.altitudeDeg.toFixed(0)}°
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="font-semibold text-emerald-900">1ª Persona:</span>
-              <span>WASD / Flechas · Arrastra para mirar</span>
-              <div className="h-3.5 w-px bg-slate-200" />
-              <select
-                aria-label="Seleccionar pasillo de surcos"
-                value={Math.min(aisleIdx, aisles.length - 1)}
-                onChange={(e) => setAisleIdx(Number(e.target.value))}
-                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-800"
-              >
-                {aisles.map((a, idx) => (
-                  <option key={a.label} value={idx}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setAutoWalk((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
-                  autoWalk
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {autoWalk ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                <span>{autoWalk ? 'Pausar' : 'Auto'}</span>
-              </button>
-            </>
-          )}
+      {/* Controles inferiores de cámara 3D + Panel flotante interactivo de Relieve 3D */}
+      <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex flex-wrap items-end justify-between gap-2">
+        <div className="pointer-events-auto relative flex flex-col items-start gap-2">
+          {cameraMode === 'orbit' && isReliefPanelOpen && (() => {
+            const activeSource = resolveElevationSourceId(slopeConfig);
+            const isSat = isSatelliteElevationSource(activeSource);
+            const dem = slopeConfig.demGrid ?? null;
+            const smallPlot = isSmallPlotForDem(metrics.bounds, metrics.areaM2);
+            const maptilerStatus = (() => {
+              void apiKeyVersion;
+              return getApiKeyStatus('maptiler');
+            })();
+
+            // Diagnóstico técnico en vivo (escala real 1:1)
+            const manualVertexElevs =
+              activeSource === 'manual'
+                ? vertices.map((v) => getTerrainElevation(v.pos, metrics.centroid, frame, slopeConfig))
+                : [0];
+            const manualMin = Math.min(...manualVertexElevs);
+            const manualMax = Math.max(...manualVertexElevs);
+            const manualDelta = Math.max(0, manualMax - manualMin);
+            const manualSlopePct =
+              activeSource === 'manual'
+                ? Number((Math.tan((slopeConfig.slopeDeg * Math.PI) / 180) * 100).toFixed(1))
+                : 0;
+
+            const diagMinMax =
+              isSat && dem
+                ? `${dem.minMsnm.toFixed(1)} / ${dem.maxMsnm.toFixed(1)} m`
+                : activeSource === 'manual'
+                  ? `${manualMin.toFixed(2)} / ${manualMax.toFixed(2)} m (rel.)`
+                  : '0.0 / 0.0 m (rel.)';
+            const diagDelta =
+              isSat && dem
+                ? `${dem.reliefM.toFixed(2)} m`
+                : activeSource === 'manual'
+                  ? `${manualDelta.toFixed(2)} m`
+                  : '0.00 m';
+            const diagSlopePct =
+              isSat && dem
+                ? `${dem.estimatedSlopePct.toFixed(1)}% (${dem.estimatedSlopeDeg.toFixed(1)}°)`
+                : activeSource === 'manual'
+                  ? `${manualSlopePct.toFixed(1)}% (${slopeConfig.slopeDeg}°)`
+                  : '0.0% (0°)';
+            const diagSource =
+              isSat && dem
+                ? `${dem.sourceName ?? 'DEM Satelital'} · ${dem.resolutionLabel ?? '~30 m'}`
+                : activeSource === 'manual'
+                  ? `Pendiente Manual · ${slopeConfig.roofMode === 'level' ? 'Techo nivelado' : 'Paralelo'}`
+                  : 'Terreno Plano 0% · 0% (Plano)';
+            const diagAttribution =
+              isSat && dem
+                ? dem.attribution ?? 'Datos de elevación satelital'
+                : activeSource === 'manual'
+                  ? 'Plano paramétrico local (escala vertical 1:1)'
+                  : 'Modelo plano local (0%)';
+
+            return (
+              <div className="w-[325px] max-w-[92vw] rounded-2xl border border-slate-200 bg-white/97 p-3.5 text-xs shadow-xl backdrop-blur-sm sm:w-[355px]">
+                {/* Encabezado */}
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Mountain className="h-4 w-4 text-emerald-700" />
+                    <span className="text-xs font-extrabold tracking-tight text-slate-900">
+                      Motor de Relieve 3D (1:1)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={onOpenApiKeys}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10.5px] font-bold text-slate-700 transition hover:bg-amber-50 hover:text-amber-900"
+                    >
+                      <KeyRound className="h-3 w-3 text-amber-600" />
+                      <span>API Keys ($0)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsReliefPanelOpen(false)}
+                      aria-label="Cerrar panel de relieve"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Selector rápido de motor */}
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-bold">
+                  {(
+                    [
+                      { id: 'flat', label: 'Plano 0%' },
+                      { id: 'aws-terrarium', label: 'AWS 30m (Gratis)' },
+                      { id: 'maptiler-rgb', label: 'MapTiler RGB' },
+                      { id: 'manual', label: 'Manual' },
+                    ] as const
+                  ).map((opt) => {
+                    const isActive =
+                      activeSource === opt.id ||
+                      (opt.id === 'aws-terrarium' && activeSource === 'open-meteo');
+                    const needsKey = opt.id === 'maptiler-rgb' && maptilerStatus === 'missing';
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={demLoading}
+                        onClick={() => onSelectElevationSource(opt.id)}
+                        className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition ${
+                          isActive
+                            ? opt.id === 'flat' || opt.id === 'manual'
+                              ? 'bg-emerald-700 text-white shadow-2xs'
+                              : 'bg-sky-700 text-white shadow-2xs'
+                            : 'text-slate-700 hover:bg-white/80'
+                        }`}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {needsKey && (
+                          <span
+                            title="Requiere API key gratuita ($0) — usará respaldo si no se configura"
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              isActive ? 'bg-amber-300' : 'bg-amber-500'
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Controles Manuales inline */}
+                {activeSource === 'manual' && (
+                  <div className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-700">Inclinación</span>
+                        <span className="font-mono-tabular font-bold text-emerald-900">
+                          {slopeConfig.slopeDeg}° ({manualSlopePct.toFixed(0)}%)
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Inclinación manual 3D"
+                        min={0}
+                        max={35}
+                        step={1}
+                        value={slopeConfig.slopeDeg}
+                        onChange={(e) =>
+                          onChangeSlopeConfig({
+                            sourceId: 'manual',
+                            mode: 'manual',
+                            slopeDeg: Number(e.target.value),
+                          })
+                        }
+                        className="mt-1 h-1.5 w-full cursor-pointer accent-emerald-700"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-700">Dirección caída agua</span>
+                        <span className="font-mono-tabular font-bold text-sky-800">
+                          {slopeConfig.fallAzimuthDeg}°{' '}
+                          {formatCardinalFromAzimuth(slopeConfig.fallAzimuthDeg)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Dirección caída agua 3D"
+                        min={0}
+                        max={360}
+                        step={5}
+                        value={slopeConfig.fallAzimuthDeg}
+                        onChange={(e) =>
+                          onChangeSlopeConfig({
+                            sourceId: 'manual',
+                            mode: 'manual',
+                            fallAzimuthDeg: Number(e.target.value),
+                          })
+                        }
+                        className="mt-1 h-1.5 w-full cursor-pointer accent-sky-600"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 pt-0.5 text-[10.5px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => onChangeSlopeConfig({ roofMode: 'parallel' })}
+                        className={`rounded-md border py-1 ${
+                          slopeConfig.roofMode === 'parallel'
+                            ? 'border-emerald-600 bg-emerald-700 text-white'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        Techo paralelo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeSlopeConfig({ roofMode: 'level' })}
+                        className={`rounded-md border py-1 ${
+                          slopeConfig.roofMode === 'level'
+                            ? 'border-emerald-600 bg-emerald-700 text-white'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        Techo nivelado
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Controles DEM Satelital: Suavizado DEM + avisos */}
+                {isSat && (
+                  <div className="mt-2.5 space-y-2 rounded-xl border border-sky-200 bg-sky-50/50 p-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-sky-950">Suavizado DEM</span>
+                        <span className="font-mono-tabular font-bold text-sky-900">
+                          {Math.round(slopeConfig.demSmoothing ?? 0)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Suavizado DEM"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={slopeConfig.demSmoothing ?? 0}
+                        onChange={(e) => onChangeDemSmoothing(Number(e.target.value))}
+                        className="mt-1 h-1.5 w-full cursor-pointer accent-sky-700"
+                      />
+                    </div>
+
+                    {smallPlot && (
+                      <div className="flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10.5px] leading-snug text-amber-950">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <span>{SMALL_PLOT_DEM_WARNING}</span>
+                      </div>
+                    )}
+
+                    {dem?.fallbackUsed && dem.warning && (
+                      <div className="rounded-lg border border-sky-300 bg-white px-2 py-1.5 text-[10.5px] leading-snug text-sky-950">
+                        {dem.warning.replace(SMALL_PLOT_DEM_WARNING, '').trim()}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {demError && (
+                  <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-red-800">
+                    {demError}
+                  </p>
+                )}
+
+                {/* Caja de diagnóstico técnico en vivo */}
+                <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/90 p-2.5">
+                  <div className="grid grid-cols-3 gap-1.5 text-center font-mono-tabular">
+                    <div className="rounded-lg bg-white p-1.5 ring-1 ring-slate-200/80">
+                      <p className="text-[9px] font-semibold text-slate-500">Min / Max (msnm)</p>
+                      <p className="mt-0.5 text-[10.5px] font-extrabold text-slate-900">
+                        {diagMinMax}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-white p-1.5 ring-1 ring-slate-200/80">
+                      <p className="text-[9px] font-semibold text-slate-500">Desnivel Δ</p>
+                      <p className="mt-0.5 text-[10.5px] font-extrabold text-emerald-900">
+                        {diagDelta}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-white p-1.5 ring-1 ring-slate-200/80">
+                      <p className="text-[9px] font-semibold text-slate-500">Pendiente media</p>
+                      <p className="mt-0.5 text-[10.5px] font-extrabold text-sky-900">
+                        {diagSlopePct}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-[10px] font-semibold text-slate-700">
+                    Fuente: <span className="font-normal text-slate-600">{diagSource}</span>
+                  </p>
+                  <p className="mt-0.5 text-[9.5px] leading-tight text-slate-500">
+                    {diagAttribution}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/90 bg-white/94 px-3 py-1.5 text-[11px] text-slate-600 shadow-xs backdrop-blur-xs">
+            {cameraMode === 'orbit' ? (
+              (() => {
+                const activeSource = resolveElevationSourceId(slopeConfig);
+                const isSat = isSatelliteElevationSource(activeSource);
+                const eff = getEffectiveSlopeStats(slopeConfig);
+                const label = demLoading
+                  ? 'Cargando relieve DEM...'
+                  : activeSource === 'flat'
+                    ? 'Relieve: Plano 0%'
+                    : isSat && slopeConfig.demGrid
+                      ? `Relieve DEM (${slopeConfig.demGrid.sourceId === 'maptiler-rgb' ? 'MapTiler' : slopeConfig.demGrid.sourceId === 'open-meteo' ? 'Respaldo 90m' : 'AWS 30m'} · ${Math.round(slopeConfig.demGrid.refElevationMsnm)} msnm · ${slopeConfig.demGrid.estimatedSlopePct.toFixed(1)}%)`
+                      : `Relieve Manual ${eff.slopeDeg}° (${slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'})`;
+
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setIsReliefPanelOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 font-semibold text-slate-800 transition hover:text-emerald-800"
+                    title="Abrir controles del motor de relieve 3D y diagnóstico técnico"
+                  >
+                    {demLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-700" />
+                    ) : (
+                      <Mountain className="h-3.5 w-3.5 text-emerald-700" />
+                    )}
+                    <span>
+                      {label} · Sol {solarPos.altitudeDeg.toFixed(0)}°
+                    </span>
+                    {isReliefPanelOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                  </button>
+                );
+              })()
+            ) : (
+              <>
+                <span className="font-semibold text-emerald-900">1ª Persona:</span>
+                <span>WASD / Flechas · Arrastra para mirar</span>
+                <div className="h-3.5 w-px bg-slate-200" />
+                <select
+                  aria-label="Seleccionar pasillo de surcos"
+                  value={Math.min(aisleIdx, aisles.length - 1)}
+                  onChange={(e) => setAisleIdx(Number(e.target.value))}
+                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-800"
+                >
+                  {aisles.map((a, idx) => (
+                    <option key={a.label} value={idx}>
+                      {a.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setAutoWalk((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                    autoWalk
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {autoWalk ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                  <span>{autoWalk ? 'Pausar' : 'Auto'}</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {cameraMode === 'orbit' && (

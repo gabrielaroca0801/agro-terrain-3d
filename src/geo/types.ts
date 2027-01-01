@@ -136,15 +136,19 @@ export type RoofSlopeMode = 'parallel' | 'level';
 export type TerrainElevationMode = 'manual' | 'dem';
 
 export interface TerrainSlopeConfig {
-  /** Modo de elevación: pendiente manual o relieve satelital real (DEM Open-Meteo) */
+  /** Modo heredado de elevación: pendiente manual o relieve satelital real (DEM) */
   mode?: TerrainElevationMode;
+  /** Motor topográfico multi-fuente activo ('flat' | 'aws-terrarium' | 'maptiler-rgb' | 'manual' | ...) */
+  sourceId?: import('./elevation/types').ElevationSourceId;
+  /** Suavizado gaussiano de la grilla DEM satelital (0 a 100%) */
+  demSmoothing?: number;
   /** Inclinación del lote en grados (0° a 35°) para modo manual */
   slopeDeg: number;
   /** Dirección geográfica (azimut) hacia donde corre el agua cuesta abajo (0° = N, 90° = E, 180° = S, 270° = O) */
   fallAzimuthDeg: number;
   /** Techo paralelo a la pendiente vs techo horizontal nivelado */
   roofMode: RoofSlopeMode;
-  /** Cuadrícula de elevación real descargada desde Open-Meteo (msnm) */
+  /** Cuadrícula de elevación real descargada (msnm) */
   demGrid?: import('./elevationDem').DemElevationGrid | null;
 }
 
