@@ -5,9 +5,11 @@ import {
   Camera,
   ChevronDown,
   ClipboardList,
+  CloudSun,
   Columns2,
   Contrast,
   Download,
+  Droplets,
   FileCode2,
   FileJson,
   FileSpreadsheet,
@@ -21,6 +23,7 @@ import {
   MoreHorizontal,
   Pentagon,
   RotateCcw,
+  SlidersHorizontal,
   Smartphone,
   Sun,
   TrendingUp,
@@ -46,6 +49,10 @@ interface HeaderBarProps {
   onOpenApiKeys: () => void;
   onOpenDefineTerrain: () => void;
   onOpenFinance?: () => void;
+  onOpenHydrologyClimate?: () => void;
+  onOpenEngineering?: () => void;
+  onToggleMobileSidebar?: () => void;
+  isMobileSidebarOpen?: boolean;
   isFinanceOpen?: boolean;
   radarSlot?: ReactNode;
   climateSlot?: ReactNode;
@@ -128,6 +135,10 @@ export function HeaderBar({
   onOpenApiKeys,
   onOpenDefineTerrain,
   onOpenFinance,
+  onOpenHydrologyClimate,
+  onOpenEngineering,
+  onToggleMobileSidebar,
+  isMobileSidebarOpen = false,
   isFinanceOpen = false,
   radarSlot,
   climateSlot,
@@ -185,7 +196,7 @@ export function HeaderBar({
       <div className="flex min-w-0 items-center gap-2">
         <AgroTerrainMark />
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="hidden shrink-0 text-[13px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
             Agro Terrain
           </span>
           <span className="hidden text-[var(--text-muted)] sm:inline">/</span>
@@ -193,7 +204,7 @@ export function HeaderBar({
             type="button"
             onClick={onOpenPlotManager}
             title={`${plotName} (${vertexCount} ${t('verticesLabel')}) — Abrir Mis Lotes`}
-            className="hidden max-w-[155px] truncate rounded px-1 py-0.5 text-[12.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:inline xl:max-w-[210px]"
+            className="max-w-[140px] truncate rounded px-1 py-0.5 text-[12.5px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)] sm:max-w-[165px] sm:font-medium sm:text-[var(--text-secondary)] xl:max-w-[210px]"
           >
             {plotName}
           </button>
@@ -238,10 +249,10 @@ export function HeaderBar({
         </div>
       </div>
 
-      {/* CENTRO: Control segmentado clásico de vistas principales */}
+      {/* CENTRO: Control segmentado clásico de vistas principales (en móvil vive en MobileBottomNav) */}
       <nav
         aria-label="Vistas principales"
-        className="flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5"
+        className="hidden shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 md:flex"
       >
         {(
           [
@@ -311,9 +322,34 @@ export function HeaderBar({
         </button>
       </nav>
 
-      {/* DERECHA: Utilidades compactas en botones ghost / borde hairline */}
+      {/* DERECHA: Utilidades compactas (en móvil: Ajustes, Lotes y menú ⋯) */}
       <div className="flex shrink-0 items-center gap-1.5">
-        <div className="hidden items-center gap-1.5 sm:flex">
+        {onToggleMobileSidebar && (
+          <button
+            type="button"
+            onClick={onToggleMobileSidebar}
+            title="Abrir ajustes del lote"
+            className="ui-btn-touch inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs font-medium transition lg:hidden"
+            style={
+              isMobileSidebarOpen
+                ? {
+                    borderColor: 'var(--accent-primary)',
+                    backgroundColor: 'var(--accent-primary-tint)',
+                    color: 'var(--accent-primary)',
+                  }
+                : {
+                    borderColor: 'var(--border-hairline)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-primary)',
+                  }
+            }
+          >
+            <SlidersHorizontal size={14} strokeWidth={1.65} />
+            <span>{lang === 'en' ? 'Settings' : 'Ajustes'}</span>
+          </button>
+        )}
+
+        <div className="hidden items-center gap-1.5 md:flex">
           {radarSlot}
           {climateSlot}
           <div className="hidden lg:block">{engineeringSlot}</div>
@@ -326,14 +362,14 @@ export function HeaderBar({
           className="ui-btn-touch inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
         >
           <FolderKanban size={15} strokeWidth={1.65} className="text-[var(--text-secondary)]" />
-          <span className="hidden xl:inline">{t('myPlots')}</span>
+          <span className="inline md:hidden xl:inline">{lang === 'en' ? 'Plots' : 'Lotes'}</span>
           <span className="font-data rounded bg-[var(--bg-subtle)] px-1 text-[10.5px] font-semibold text-[var(--text-secondary)]">
             {savedPlotsCount}
           </span>
         </button>
 
-        {/* Menú unificado Exportar */}
-        <div ref={exportMenuRef} className="relative">
+        {/* Menú unificado Exportar (visible en escritorio >= 768px; en móvil dentro de ⋯) */}
+        <div ref={exportMenuRef} className="relative hidden md:block">
           <button
             type="button"
             onClick={() =>
@@ -444,8 +480,8 @@ export function HeaderBar({
           {lang}
         </button>
 
-        {/* Selector de tema (Día / Grafito / Sol Fuerte) */}
-        <div ref={themeMenuRef} className="relative">
+        {/* Selector de tema (Día / Grafito / Sol Fuerte) — en móvil dentro de ⋯ */}
+        <div ref={themeMenuRef} className="relative hidden md:block">
           <button
             type="button"
             onClick={() => setThemeMenuOpen((v) => !v)}
@@ -506,14 +542,145 @@ export function HeaderBar({
           </button>
 
           {moreMenuOpen && (
-            <div className="ui-modal absolute right-0 z-[1250] mt-1.5 w-56 overflow-hidden rounded-lg p-1 text-xs">
+            <div className="ui-modal absolute right-0 z-[1250] mt-1.5 max-h-[78dvh] w-64 overflow-y-auto rounded-lg p-1 text-xs">
+              {/* Accesos rápidos móviles: Radar, Clima, Riego y Exportación */}
+              {radarSlot && (
+                <div className="px-2 py-1.5 md:hidden">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-semibold text-[var(--text-muted)] uppercase">
+                      Radar cobertura
+                    </span>
+                    {radarSlot}
+                  </div>
+                </div>
+              )}
+
+              {onOpenHydrologyClimate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenHydrologyClimate();
+                  }}
+                  className="flex min-h-[40px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)] md:hidden"
+                >
+                  <CloudSun size={15} strokeWidth={1.65} className="text-[var(--accent-water)]" />
+                  <span>Hidrología y Clima</span>
+                </button>
+              )}
+
+              {onOpenEngineering && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenEngineering();
+                  }}
+                  className="flex min-h-[40px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)] md:hidden"
+                >
+                  <Droplets size={15} strokeWidth={1.65} className="text-[var(--accent-water)]" />
+                  <span>Riego e Ingeniería</span>
+                </button>
+              )}
+
+              {engineeringExports && (
+                <div className="md:hidden">
+                  <div className="my-1 h-px bg-[var(--border-hairline)]" />
+                  <p className="px-2.5 py-1 text-[10px] font-semibold text-[var(--text-muted)] uppercase">
+                    Exportar Ingeniería
+                  </p>
+                  <button
+                    type="button"
+                    disabled={engineeringExports.isExportingPdf}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void engineeringExports.onExportPdf();
+                    }}
+                    className="flex min-h-[40px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                  >
+                    <FileText size={15} strokeWidth={1.65} className="text-[var(--accent-danger)]" />
+                    <span>{t('exportPdfTech')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      engineeringExports.onExportDxf();
+                    }}
+                    className="flex min-h-[40px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    <FileCode2 size={15} strokeWidth={1.65} className="text-[var(--accent-earth)]" />
+                    <span>{t('exportDxfCad')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      engineeringExports.onExportGeoJson();
+                    }}
+                    className="flex min-h-[40px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    <Globe size={15} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
+                    <span>{t('exportGeoJson')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      engineeringExports.onExportCsv();
+                    }}
+                    className="flex min-h-[40px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    <FileSpreadsheet size={15} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
+                    <span>{t('exportCsvTable')}</span>
+                  </button>
+                  <div className="my-1 h-px bg-[var(--border-hairline)]" />
+                </div>
+              )}
+
+              {/* Selector de tema rápido en móvil */}
+              <div className="px-2 py-1.5 md:hidden">
+                <p className="mb-1 text-[10px] font-semibold text-[var(--text-muted)] uppercase">
+                  Tema visual
+                </p>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['day', 'graphite', 'sunlight'] as AppTheme[]).map((id) => {
+                    const Meta = THEME_META[id];
+                    const active = theme === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setTheme(id)}
+                        className="rounded border px-1.5 py-1.5 text-[10.5px] font-medium"
+                        style={
+                          active
+                            ? {
+                                borderColor: 'var(--accent-primary)',
+                                backgroundColor: 'var(--accent-primary-tint)',
+                                color: 'var(--accent-primary)',
+                              }
+                            : {
+                                borderColor: 'var(--border-hairline)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        {Meta.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
                   setMoreMenuOpen(false);
                   onOpenDefineTerrain();
                 }}
-                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
+                className="flex min-h-[38px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
               >
                 <Pentagon size={15} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
                 <span>{t('defineTerrain')}</span>

@@ -16,6 +16,7 @@ import {
   useMapEvents,
 } from 'react-leaflet';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -27,7 +28,6 @@ import {
   Crosshair,
   ExternalLink,
   Globe,
-  Layers,
   Maximize2,
   Move,
   PlusCircle,
@@ -36,9 +36,9 @@ import {
   Target,
   X,
 } from 'lucide-react';
+import { MapLayersSheet, type ActiveMapBaseChoice } from './MapLayersSheet';
 import {
   IMAGERY_LAYERS,
-  MAP_2D_LAYER_IDS,
   SATELLITE_IMAGERY_IDS,
   buildGoogleEarthWebUrl,
   buildGoogleMapsHdUrl,
@@ -78,6 +78,9 @@ interface SatelliteMap2DProps {
   onChangeSatAlignment: (next: SatelliteAlignmentOffset) => void;
   activeSatelliteId: SatelliteImageryId;
   onChangeSatelliteId: (id: SatelliteImageryId) => void;
+  activeBaseLayerId?: MapBaseLayerId;
+  onChangeBaseLayerId?: (id: MapBaseLayerId) => void;
+  onSwitchToCad?: () => void;
   onOpenApiKeys: () => void;
   apiKeyVersion: number;
   onEditVertexGps: (idx: number, nextGps: GpsCoord) => void;
@@ -88,11 +91,14 @@ interface SatelliteMap2DProps {
   contourAnalysis?: ContourAnalysisResult;
   flowAnalysis?: FlowAnalysisResult;
   waterLayers?: WaterLayerVisibility;
+  onChangeWaterLayers?: (patch: Partial<WaterLayerVisibility>) => void;
   irrigation?: IrrigationDesignResult;
   showIrrigationNetwork?: boolean;
+  onToggleIrrigationNetwork?: () => void;
   isPlacingTank?: boolean;
   onPlaceTankAt?: (pos: Point2D) => void;
   unsafeSpanIds?: string[];
+  invalidateNonce?: number;
 }
 
 function clampOffset(v: number): number {
@@ -186,27 +192,47 @@ function MapPanToTarget({
 function MapViewportSync({
   boundsLatLng,
   fitTrigger,
+  invalidateNonce = 0,
 }: {
   boundsLatLng: [number, number][];
   fitTrigger: number;
+  invalidateNonce?: number;
 }) {
   const map = useMap();
   const hasFittedInitialRef = useRef(false);
 
   useEffect(() => {
     const container = map.getContainer();
-    const observer = new ResizeObserver(() => {
-      map.invalidateSize();
-    });
+    let timerId: number | null = null;
+
+    const triggerInvalidate = () => {
+      map.invalidateSize({ animate: false });
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        map.invalidateSize({ animate: false });
+      }, 200);
+    };
+
+    triggerInvalidate();
+    const observer = new ResizeObserver(triggerInvalidate);
     observer.observe(container);
-    return () => observer.disconnect();
-  }, [map]);
+    window.addEventListener('orientationchange', triggerInvalidate);
+    window.addEventListener('resize', triggerInvalidate);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('orientationchange', triggerInvalidate);
+      window.removeEventListener('resize', triggerInvalidate);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [map, invalidateNonce]);
 
   useEffect(() => {
     if (boundsLatLng.length < 3) return;
     if (!hasFittedInitialRef.current || fitTrigger > 0) {
       hasFittedInitialRef.current = true;
-      map.fitBounds(L.latLngBounds(boundsLatLng), { padding: [46, 46], maxZoom: 20 });
+      map.invalidateSize({ animate: false });
+      map.fitBounds(L.latLngBounds(boundsLatLng), { padding: [38, 38], maxZoom: 20 });
     }
   }, [boundsLatLng, fitTrigger, map]);
 
@@ -254,6 +280,9 @@ export function SatelliteMap2D({
   onChangeSatAlignment,
   activeSatelliteId,
   onChangeSatelliteId,
+  activeBaseLayerId,
+  onChangeBaseLayerId,
+  onSwitchToCad,
   onOpenApiKeys,
   apiKeyVersion,
   onEditVertexGps,
@@ -264,14 +293,30 @@ export function SatelliteMap2D({
   contourAnalysis,
   flowAnalysis,
   waterLayers,
+  onChangeWaterLayers,
   irrigation,
   showIrrigationNetwork = false,
+  onToggleIrrigationNetwork,
   isPlacingTank = false,
   onPlaceTankAt,
   unsafeSpanIds,
+  invalidateNonce = 0,
 }: SatelliteMap2DProps) {
-  const [baseLayerId, setBaseLayerId] = useState<MapBaseLayerId>(activeSatelliteId);
+  const [internalBaseLayerId, setInternalBaseLayerId] = useState<MapBaseLayerId>(
+    activeBaseLayerId ?? activeSatelliteId,
+  );
+  const baseLayerId = activeBaseLayerId ?? internalBaseLayerId;
+  const setBaseLayerId = (next: MapBaseLayerId) => {
+    setInternalBaseLayerId(next);
+    onChangeBaseLayerId?.(next);
+  };
   const [sentinelUseFallback2024, setSentinelUseFallback2024] = useState(false);
+  const [tileErrorNotice, setTileErrorNotice] = useState<{
+    layerId: MapBaseLayerId;
+    reason: 'offline' | 'maptiler-origin' | 'provider-error';
+    message: string;
+  } | null>(null);
+  const tileErrorStreakRef = useRef(0);
   const [overlayOpacity, setOverlayOpacity] = useState<number>(0.82);
   const [showAlignPanel, setShowAlignPanel] = useState<boolean>(false);
   const [fitTrigger, setFitTrigger] = useState<number>(0);
@@ -299,8 +344,14 @@ export function SatelliteMap2D({
 
   // Sincronizar si el usuario cambia la fuente satelital desde 3D o desde el Radar
   useEffect(() => {
-    setBaseLayerId((prev) => (IMAGERY_LAYERS[prev].isSatellite ? activeSatelliteId : prev));
+    setInternalBaseLayerId((prev) => (IMAGERY_LAYERS[prev].isSatellite ? activeSatelliteId : prev));
   }, [activeSatelliteId]);
+
+  // Reiniciar contador de errores de tiles al cambiar de capa o API key
+  useEffect(() => {
+    tileErrorStreakRef.current = 0;
+    setTileErrorNotice(null);
+  }, [baseLayerId, sentinelUseFallback2024, apiKeyVersion]);
 
   const maptilerAvailable = (() => {
     void apiKeyVersion;
@@ -498,10 +549,64 @@ export function SatelliteMap2D({
     return [shifted.lat, shifted.lng];
   }, [frame, pastedTarget, satAlignment]);
 
+  const handlePrimaryTileLoad = () => {
+    tileErrorStreakRef.current = 0;
+    setTileErrorNotice((prev) => (prev ? null : prev));
+  };
+
+  const handlePrimaryTileError = () => {
+    if (effectiveLayerId === 'sentinel2-recent' && !sentinelUseFallback2024) {
+      setSentinelUseFallback2024(true);
+      return;
+    }
+
+    tileErrorStreakRef.current += 1;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setTileErrorNotice({
+        layerId: effectiveLayerId,
+        reason: 'offline',
+        message: 'Sin conexión — usando Plano Técnico offline',
+      });
+      if (tileErrorStreakRef.current >= 2) {
+        onSwitchToCad?.();
+      }
+      return;
+    }
+
+    if (tileErrorStreakRef.current < 3) return;
+
+    if (effectiveLayerId === 'maptiler-sat') {
+      setTileErrorNotice({
+        layerId: effectiveLayerId,
+        reason: 'maptiler-origin',
+        message:
+          'MapTiler rechazó el origen móvil (agrega https://localhost en Allowed HTTP origins o usa Esri HD).',
+      });
+      return;
+    }
+
+    setTileErrorNotice({
+      layerId: effectiveLayerId,
+      reason: 'provider-error',
+      message: `${activeLayer.shortLabel} no respondió tiles en esta zona. Puedes cambiar a Esri HD o usar el Plano Técnico offline.`,
+    });
+  };
+
+  const handleSelectBaseChoice = (choice: ActiveMapBaseChoice) => {
+    if (choice === 'cad-offline') {
+      onSwitchToCad?.();
+      return;
+    }
+    setBaseLayerId(choice);
+    if (IMAGERY_LAYERS[choice].isSatellite) {
+      onChangeSatelliteId(choice as SatelliteImageryId);
+    }
+  };
+
   return (
     <div
       ref={mapWrapperRef}
-      className={`relative h-full w-full overflow-hidden bg-slate-900 ${
+      className={`relative h-full min-h-0 w-full flex-1 bg-[var(--bg-app)] ${
         sharpenTiles ? 'agro-sat-sharpen' : ''
       }`}
     >
@@ -512,7 +617,7 @@ export function SatelliteMap2D({
         zoomControl={false}
         attributionControl={true}
         preferCanvas={true}
-        className="h-full w-full"
+        className="z-0 h-full w-full"
       >
         <TileLayer
           key={`${activeLayer.id}-${sentinelUseFallback2024 ? '2024' : '2025'}-${apiKeyVersion}`}
@@ -520,15 +625,11 @@ export function SatelliteMap2D({
           attribution={activeLayer.attribution}
           maxZoom={activeLayer.maxZoom}
           maxNativeZoom={activeLayer.maxNativeZoom}
-          eventHandlers={
-            effectiveLayerId === 'sentinel2-recent' && !sentinelUseFallback2024
-              ? {
-                  tileerror: () => {
-                    setSentinelUseFallback2024(true);
-                  },
-                }
-              : undefined
-          }
+          referrerPolicy="strict-origin-when-cross-origin"
+          eventHandlers={{
+            tileload: handlePrimaryTileLoad,
+            tileerror: handlePrimaryTileError,
+          }}
         />
 
         {/* Cortina Comparadora (Split View): segunda capa satelital en pane recortado con clip-path */}
@@ -540,6 +641,7 @@ export function SatelliteMap2D({
               attribution={rightLayer.attribution}
               maxZoom={rightLayer.maxZoom}
               maxNativeZoom={rightLayer.maxNativeZoom}
+              referrerPolicy="strict-origin-when-cross-origin"
               eventHandlers={
                 effectiveRightId === 'sentinel2-recent' && !compareSentinelFallback
                   ? {
@@ -555,7 +657,11 @@ export function SatelliteMap2D({
         <CompareCurtainSync enabled={compareEnabled} splitPct={splitPct} />
         <MapPanToTarget target={pastedDisplayLatLng} panNonce={panNonce} />
 
-        <MapViewportSync boundsLatLng={polygonLatLngs} fitTrigger={fitTrigger} />
+        <MapViewportSync
+          boundsLatLng={polygonLatLngs}
+          fitTrigger={fitTrigger}
+          invalidateNonce={invalidateNonce}
+        />
         <TankMapClickPlacer
           enabled={isPlacingTank}
           satAlignment={satAlignment}
@@ -1010,55 +1116,41 @@ export function SatelliteMap2D({
         </div>
       )}
 
-      {/* Selector de capa base + opacidad (esquina superior derecha) */}
-      <div className="absolute top-3 right-3 z-[500] flex flex-col items-end gap-2">
-        <div className="ui-floating flex flex-wrap items-center justify-end gap-1 rounded-lg p-1">
-          <Layers className="ml-1.5 h-3.5 w-3.5 text-slate-500" />
-          {MAP_2D_LAYER_IDS.map((id) => {
-            const layerDef = IMAGERY_LAYERS[id];
-            const active = effectiveLayerId === id;
-            const missingKey = id === 'maptiler-sat' && !maptilerAvailable;
-            return (
-              <button
-                key={id}
-                type="button"
-                title={
-                  missingKey
-                    ? 'Requiere API Key gratuita ($0) — clic para configurar'
-                    : layerDef.name
-                }
-                onClick={() => {
-                  if (missingKey) {
-                    onOpenApiKeys();
-                    return;
-                  }
-                  setBaseLayerId(id);
-                  if (layerDef.isSatellite) {
-                    onChangeSatelliteId(id as SatelliteImageryId);
-                  }
-                }}
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-                  active
-                    ? 'bg-emerald-700 text-white shadow-2xs'
-                    : missingKey
-                      ? 'bg-amber-50 text-amber-900 hover:bg-amber-100'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <span>{layerDef.shortLabel}</span>
-                {missingKey && (
-                  <span className="rounded bg-amber-200/90 px-1 text-[9px] font-extrabold text-amber-950">
-                    Requiere API Key $0
-                  </span>
-                )}
-              </button>
-            );
-          })}
+      {/* Selector de Mapas Base y Capas SIEMPRE visible (z-[1000]) + utilidades de escritorio */}
+      <div className="pointer-events-none absolute top-3 right-3 z-[1000] flex flex-col items-end gap-2">
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setFitTrigger((t) => t + 1)}
+            title="Centrar lote en el mapa"
+            aria-label="Centrar lote en el mapa"
+            className="ui-floating inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:min-h-[34px] sm:min-w-[34px]"
+          >
+            <Maximize2 size={15} strokeWidth={1.65} />
+          </button>
+
+          <MapLayersSheet
+            activeBase={effectiveLayerId}
+            apiKeyVersion={apiKeyVersion}
+            onSelectBase={handleSelectBaseChoice}
+            onOpenApiKeys={onOpenApiKeys}
+            waterLayers={waterLayers}
+            onChangeWaterLayers={onChangeWaterLayers}
+            showIrrigationNetwork={showIrrigationNetwork}
+            onToggleIrrigationNetwork={onToggleIrrigationNetwork}
+            atRiskPlantsCount={flowAnalysis?.atRiskPlantIds.length ?? 0}
+            overlayOpacity={overlayOpacity}
+            onChangeOverlayOpacity={setOverlayOpacity}
+            sharpenTiles={sharpenTiles}
+            onToggleSharpenTiles={() => setSharpenTiles((v) => !v)}
+            compareEnabled={compareEnabled}
+            onToggleCompareEnabled={() => setCompareEnabled((v) => !v)}
+          />
         </div>
 
-        {/* Control de opacidad + botón de calibración de desfase satelital */}
-        <div className="ui-floating flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px]">
-          <label className="flex items-center gap-1.5 font-semibold text-slate-700">
+        {/* Barra de herramientas avanzadas de escritorio (en móvil vive dentro del bottom sheet de Capas) */}
+        <div className="ui-floating pointer-events-auto hidden flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] md:flex">
+          <label className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
             <span>Opacidad</span>
             <input
               type="range"
@@ -1068,97 +1160,133 @@ export function SatelliteMap2D({
               step={0.05}
               value={overlayOpacity}
               onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-              className="h-1.5 w-16 cursor-pointer accent-emerald-700"
+              className="w-16"
             />
-            <span className="font-mono-tabular w-7 text-right text-[10.5px] font-bold text-slate-800">
+            <span className="font-data w-7 text-right text-[10.5px] font-semibold text-[var(--text-primary)]">
               {Math.round(overlayOpacity * 100)}%
             </span>
           </label>
 
-          <div className="h-4 w-px bg-slate-200" />
+          <div className="h-4 w-px bg-[var(--border-hairline)]" />
 
           <button
             type="button"
             onClick={() => setSharpenTiles((v) => !v)}
             title="Aplicar realce de nitidez sutil únicamente sobre las imágenes satelitales"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition"
+            style={
               sharpenTiles
-                ? 'bg-emerald-700 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-primary)',
+                    backgroundColor: 'var(--accent-primary-tint)',
+                    color: 'var(--accent-primary)',
+                  }
+                : {
+                    borderColor: 'var(--border-hairline)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Sparkles className="h-3 w-3" />
-            <span>Realce nitidez</span>
+            <Sparkles size={13} strokeWidth={1.65} />
+            <span>Nitidez</span>
           </button>
 
           <button
             type="button"
             onClick={() => setCompareEnabled((v) => !v)}
             title="Comparar dos capas satelitales con cortina deslizante (Split View)"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition"
+            style={
               compareEnabled
-                ? 'bg-sky-700 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-water)',
+                    backgroundColor: 'var(--accent-water-tint)',
+                    color: 'var(--accent-water)',
+                  }
+                : {
+                    borderColor: 'var(--border-hairline)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Columns2 className="h-3 w-3" />
-            <span>Comparar satélites</span>
+            <Columns2 size={13} strokeWidth={1.65} />
+            <span>Comparar</span>
           </button>
 
           <button
             type="button"
             onClick={() => setQuickPointerActive((v) => !v)}
             title="Capturar coordenadas desde Google Maps u otra app (Ctrl+V o portapapeles)"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition"
+            style={
               quickPointerActive
-                ? 'bg-amber-600 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-earth)',
+                    backgroundColor: 'var(--accent-earth-tint)',
+                    color: 'var(--accent-earth)',
+                  }
+                : {
+                    borderColor: 'var(--border-hairline)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Target className="h-3 w-3" />
-            <span>Puntero Rápido HD</span>
+            <Target size={13} strokeWidth={1.65} />
+            <span>Puntero HD</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowExternalHdMenu((v) => !v)}
             title="Referencia HD externa legal: Google Maps HD, Google Earth + KML y Copiar centroide"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition"
+            style={
               showExternalHdMenu
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
+                ? {
+                    borderColor: 'var(--text-primary)',
+                    backgroundColor: 'var(--text-primary)',
+                    color: 'var(--bg-surface)',
+                  }
+                : {
+                    borderColor: 'var(--border-hairline)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Globe className="h-3 w-3" />
-            <span>Referencia HD</span>
+            <Globe size={13} strokeWidth={1.65} />
+            <span>Ref. HD</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowAlignPanel((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition"
+            style={
               showAlignPanel || hasShift
-                ? 'bg-amber-600 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-earth)',
+                    backgroundColor: 'var(--accent-earth-tint)',
+                    color: 'var(--accent-earth)',
+                  }
+                : {
+                    borderColor: 'var(--border-hairline)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Move className="h-3 w-3" />
-            <span>Alinear fondo</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFitTrigger((t) => t + 1)}
-            title="Centrar lote en el mapa"
-            className="rounded-lg bg-slate-100 p-1 text-slate-700 hover:bg-slate-200"
-          >
-            <Maximize2 className="h-3.5 w-3.5" />
+            <Move size={13} strokeWidth={1.65} />
+            <span>Alinear</span>
           </button>
         </div>
 
         {/* Barra de selección de capa derecha cuando Comparar satélites está activo */}
         {compareEnabled && (
-          <div className="ui-floating flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px]">
+          <div className="ui-floating pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px]">
             <span className="font-bold text-slate-600">Izq: {activeLayer.shortLabel}</span>
             <span className="text-slate-300">|</span>
             <span className="font-bold text-sky-900">Der:</span>
@@ -1192,7 +1320,7 @@ export function SatelliteMap2D({
 
         {/* Toolkit Legal: Referencia HD Externa (Google Maps / Google Earth + KML / Copiar centroide) */}
         {showExternalHdMenu && (
-          <div className="ui-modal w-80 max-w-[90vw] rounded-lg p-3 text-xs">
+          <div className="ui-modal pointer-events-auto w-80 max-w-[90vw] rounded-lg p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Globe className="h-3.5 w-3.5 text-emerald-700" />
@@ -1271,7 +1399,7 @@ export function SatelliteMap2D({
 
         {/* Barra de Puntero Rápido HD (Capturar coordenadas desde Portapapeles / Ctrl+V) */}
         {quickPointerActive && (
-          <div className="ui-modal w-[340px] max-w-[92vw] rounded-lg p-2.5 text-xs">
+          <div className="ui-modal pointer-events-auto w-[340px] max-w-[92vw] rounded-lg p-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Target className="h-3.5 w-3.5 text-amber-700" />
@@ -1299,7 +1427,7 @@ export function SatelliteMap2D({
 
         {/* Panel desplegable: Alinear fondo (Calibrar desfase satelital ±10 m N/S/E/O) */}
         {showAlignPanel && (
-          <div className="ui-modal w-72 rounded-lg p-3 text-xs">
+          <div className="ui-modal pointer-events-auto w-72 rounded-lg p-3 text-xs">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
                 <Crosshair className="h-3.5 w-3.5 text-amber-700" />
@@ -1511,8 +1639,59 @@ export function SatelliteMap2D({
         </div>
       )}
 
+      {/* Aviso discreto no bloqueante de resiliencia ante errores de tiles en WebView / red */}
+      {tileErrorNotice && (
+        <div className="ui-modal absolute right-3 bottom-12 left-3 z-[1000] flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs sm:right-auto sm:max-w-lg">
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle
+              size={15}
+              strokeWidth={1.65}
+              className="mt-0.5 shrink-0 text-[var(--accent-earth)]"
+            />
+            <span className="leading-snug text-[var(--text-primary)]">
+              {tileErrorNotice.message}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {tileErrorNotice.layerId !== 'esri-hd' && tileErrorNotice.reason !== 'offline' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBaseLayerId('esri-hd');
+                  onChangeSatelliteId('esri-hd');
+                  setTileErrorNotice(null);
+                }}
+                className="min-h-[34px] rounded-md border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[var(--accent-primary-hover)]"
+              >
+                Cambiar a Esri HD
+              </button>
+            )}
+            {onSwitchToCad && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTileErrorNotice(null);
+                  onSwitchToCad();
+                }}
+                className="min-h-[34px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+              >
+                Plano Técnico
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTileErrorNotice(null)}
+              aria-label="Ocultar aviso de mapa"
+              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+            >
+              <X size={14} strokeWidth={1.65} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Resumen compacto inferior izquierdo */}
-      <div className="ui-floating pointer-events-none absolute bottom-3 left-3 z-[500] flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+      <div className="ui-floating pointer-events-none absolute bottom-3 left-3 z-[500] hidden items-center gap-2 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] sm:flex">
         <span className="font-mono-tabular font-bold text-emerald-900">
           {metrics.areaM2.toFixed(1)} m²
         </span>

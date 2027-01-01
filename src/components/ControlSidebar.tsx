@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   Sprout,
   Triangle,
+  X,
 } from 'lucide-react';
 import {
   SOTARA_PLOT_METADATA,
@@ -118,6 +119,9 @@ interface ControlSidebarProps {
   // Bloque 7: Ingeniería estructural avanzada
   engineering?: StructuralEngineeringReport;
   onOpenEngineeringModal?: () => void;
+  // Drawer móvil (< 1024px)
+  isMobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 type CoordTab = 'local' | 'gps';
@@ -187,6 +191,8 @@ export function ControlSidebar({
   onOpenHydrologyClimate,
   engineering,
   onOpenEngineeringModal,
+  isMobileOpen = false,
+  onCloseMobile,
 }: ControlSidebarProps) {
   const { t } = useI18n();
   const [coordTab, setCoordTab] = useState<CoordTab>('local');
@@ -234,55 +240,72 @@ export function ControlSidebar({
     }
   };
 
-  if (isCollapsed) {
-    return (
-      <aside className="hidden h-full w-11 shrink-0 flex-col items-center border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] py-2 lg:flex">
-        <button
-          type="button"
-          onClick={() => setIsCollapsed(false)}
-          title="Expandir inspector lateral"
-          aria-label="Expandir inspector lateral"
-          className="mb-3 inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-        >
-          <PanelLeftOpen size={15} strokeWidth={1.65} />
-        </button>
-        <div className="flex flex-col gap-1.5">
-          {(
-            [
-              { id: 'realism', label: t('tabRealism'), icon: Mountain },
-              { id: 'structure', label: t('tabPosts'), icon: Construction },
-              { id: 'layout', label: t('tabPlanting'), icon: Sprout },
-              { id: 'terrain', label: t('tabPlot'), icon: MapPin },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                title={label}
-                onClick={() => {
-                  onChangeTab(id);
-                  setIsCollapsed(false);
-                }}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-md border transition ${
-                  active
-                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-tint)] text-[var(--accent-primary)]'
-                    : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon size={15} strokeWidth={1.65} />
-              </button>
-            );
-          })}
-        </div>
-      </aside>
-    );
-  }
+  const renderCollapsedRail = () => (
+    <aside className="hidden h-full w-11 shrink-0 flex-col items-center border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] py-2 lg:flex">
+      <button
+        type="button"
+        onClick={() => setIsCollapsed(false)}
+        title="Expandir inspector lateral"
+        aria-label="Expandir inspector lateral"
+        className="mb-3 inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+      >
+        <PanelLeftOpen size={15} strokeWidth={1.65} />
+      </button>
+      <div className="flex flex-col gap-1.5">
+        {(
+          [
+            { id: 'realism', label: t('tabRealism'), icon: Mountain },
+            { id: 'structure', label: t('tabPosts'), icon: Construction },
+            { id: 'layout', label: t('tabPlanting'), icon: Sprout },
+            { id: 'terrain', label: t('tabPlot'), icon: MapPin },
+          ] as const
+        ).map(({ id, label, icon: Icon }) => {
+          const active = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              title={label}
+              onClick={() => {
+                onChangeTab(id);
+                setIsCollapsed(false);
+              }}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-md border transition ${
+                active
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-tint)] text-[var(--accent-primary)]'
+                  : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon size={15} strokeWidth={1.65} />
+            </button>
+          );
+        })}
+      </div>
+    </aside>
+  );
 
-  return (
-    <aside className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] lg:w-[310px]">
-      {/* Encabezado del inspector: pestañas segmentadas + botón colapsar */}
+  const renderInspectorInner = (isDrawer: boolean) => (
+    <>
+      {isDrawer && (
+        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal size={15} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
+            <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+              Ajustes del lote
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Cerrar ajustes del lote"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <X size={16} strokeWidth={1.65} />
+          </button>
+        </div>
+      )}
+
+      {/* Encabezado del inspector: pestañas segmentadas + botón colapsar (escritorio) */}
       <div className="flex items-center gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2">
         <div className="grid flex-1 grid-cols-4 gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5">
           {(
@@ -319,19 +342,24 @@ export function ControlSidebar({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsCollapsed(true)}
-          title="Colapsar inspector lateral"
-          aria-label="Colapsar inspector lateral"
-          className="hidden h-8 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] lg:inline-flex"
-        >
-          <PanelLeftClose size={15} strokeWidth={1.65} />
-        </button>
+        {!isDrawer && (
+          <button
+            type="button"
+            onClick={() => setIsCollapsed(true)}
+            title="Colapsar inspector lateral"
+            aria-label="Colapsar inspector lateral"
+            className="hidden h-8 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] lg:inline-flex"
+          >
+            <PanelLeftClose size={15} strokeWidth={1.65} />
+          </button>
+        )}
       </div>
 
       {/* Contenido scrollable de la pestaña activa */}
-      <div className="flex-1 overflow-y-auto px-3 py-3">
+      <div
+        className="flex-1 overflow-y-auto px-3 py-3"
+        style={isDrawer ? { paddingBottom: 'calc(16px + env(safe-area-inset-bottom, 0px))' } : undefined}
+      >
         {activeTab === 'realism' ? (
           <RealismPanel
             slopeConfig={slopeConfig}
@@ -851,6 +879,33 @@ export function ControlSidebar({
           </div>
         )}
       </div>
-    </aside>
+    </>
+  );
+
+  return (
+    <>
+      {/* Inspector inline de escritorio (>= 1024px) */}
+      {isCollapsed ? (
+        renderCollapsedRail()
+      ) : (
+        <aside className="hidden h-full w-[310px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] lg:flex">
+          {renderInspectorInner(false)}
+        </aside>
+      )}
+
+      {/* Drawer superpuesto en móvil y tablet (< 1024px), cerrado por defecto */}
+      {isMobileOpen && (
+        <div
+          className="fixed inset-0 z-[1100] flex bg-black/45 lg:hidden"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) onCloseMobile?.();
+          }}
+        >
+          <aside className="flex h-full w-[310px] max-w-[88vw] flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-modal)]">
+            {renderInspectorInner(true)}
+          </aside>
+        </div>
+      )}
+    </>
   );
 }

@@ -12,12 +12,14 @@ import {
   HeaderBar,
   HydrologyClimateModal,
   IrrigationEngineeringModal,
+  MobileBottomNav,
   PlotCanvas2D,
   PlotManagerModal,
   SatelliteMap2D,
   StakingAndBomView,
   TrellisScene3D,
   WaterLayersToolbar,
+  type ActiveMapBaseChoice,
   type EngineeringExportHandlers,
   type EngineeringModalTab,
   type GrowthFinanceModalTab,
@@ -78,6 +80,7 @@ import {
   type GpsVertexSeed,
   type LidarCrsMode,
   type LocalFrame,
+  type MapBaseLayerId,
   type ObstacleKind,
   type OpenTopoDatasetType,
   type PlotVertex,
@@ -321,10 +324,17 @@ export function App() {
   const [solarConfig, setSolarConfig] = useState<SolarConfig>(DEFAULT_SOLAR_CONFIG);
   const [isSunPlaying, setIsSunPlaying] = useState(false);
 
-  // Navegación, modo 2D (CAD vs Mapa Satelital) y feedback
+  // Navegación, modo 2D (Mapa Satelital por defecto con conexión / Plano CAD offline) y drawer móvil
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('realism');
-  const [viewMode, setViewMode] = useState<ViewMode>('split');
-  const [mode2D, setMode2D] = useState<'cad' | 'satellite'>('cad');
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? '2d' : 'split',
+  );
+  const [mode2D, setMode2D] = useState<'cad' | 'satellite'>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'cad' : 'satellite',
+  );
+  const [activeMapBaseLayerId, setActiveMapBaseLayerId] = useState<MapBaseLayerId>('esri-hd');
+  const [mapInvalidateNonce, setMapInvalidateNonce] = useState(0);
   const [satAlignment, setSatAlignment] = useState<SatelliteAlignmentOffset>(
     DEFAULT_SATELLITE_ALIGNMENT,
   );
@@ -392,6 +402,23 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [isSunPlaying]);
 
+  // Invalidar tamaño del mapa Leaflet al cambiar vista, modo 2D o abrir/cerrar drawer móvil
+  useEffect(() => {
+    setMapInvalidateNonce((n) => n + 1);
+  }, [viewMode, mode2D, isMobileSidebarOpen]);
+
+  const handleSelectUnifiedMapBase = useCallback((choice: ActiveMapBaseChoice) => {
+    if (choice === 'cad-offline') {
+      setMode2D('cad');
+      return;
+    }
+    setActiveMapBaseLayerId(choice);
+    if (choice === 'esri-hd' || choice === 'maptiler-sat' || choice === 'sentinel2-recent') {
+      setActiveSatelliteId(choice);
+    }
+    setMode2D('satellite');
+  }, []);
+
   // Puente Nativo Android (Bloque 10): botón físico Atrás cierra modales o vuelve a Plano 2D antes de minimizar
   const nativeBackStateRef = useRef({
     isDefineTerrainOpen,
@@ -400,6 +427,7 @@ export function App() {
     isHydrologyClimateOpen,
     isEngineeringModalOpen,
     isGrowthFinanceOpen,
+    isMobileSidebarOpen,
     viewMode,
   });
   nativeBackStateRef.current = {
@@ -409,6 +437,7 @@ export function App() {
     isHydrologyClimateOpen,
     isEngineeringModalOpen,
     isGrowthFinanceOpen,
+    isMobileSidebarOpen,
     viewMode,
   };
 
@@ -438,6 +467,10 @@ export function App() {
         }
         if (s.isDefineTerrainOpen) {
           setIsDefineTerrainOpen(false);
+          return true;
+        }
+        if (s.isMobileSidebarOpen) {
+          setIsMobileSidebarOpen(false);
           return true;
         }
         if (s.viewMode !== '2d') {
@@ -2419,7 +2452,7 @@ export function App() {
 
   return (
     <div
-      className={`flex h-screen flex-col overflow-hidden print:h-auto print:overflow-visible print:bg-white ${
+      className={`flex h-[100dvh] flex-col overflow-hidden print:h-auto print:overflow-visible print:bg-white ${
         viewMode === 'ar' ? 'bg-transparent' : 'bg-[var(--bg-app)] text-[var(--text-primary)]'
       }`}
     >
@@ -2439,6 +2472,13 @@ export function App() {
           setGrowthFinanceTab('finance');
           setIsGrowthFinanceOpen(true);
         }}
+        onOpenHydrologyClimate={() => setIsHydrologyClimateOpen(true)}
+        onOpenEngineering={() => {
+          setEngineeringModalTab('irrigation');
+          setIsEngineeringModalOpen(true);
+        }}
+        onToggleMobileSidebar={() => setIsMobileSidebarOpen((v) => !v)}
+        isMobileSidebarOpen={isMobileSidebarOpen}
         isFinanceOpen={isGrowthFinanceOpen}
         radarSlot={
           <CoverageRadarWidget
@@ -2545,8 +2585,10 @@ export function App() {
           />
         </main>
       ) : (
-        <main className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <main className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
           <ControlSidebar
+            isMobileOpen={isMobileSidebarOpen}
+            onCloseMobile={() => setIsMobileSidebarOpen(false)}
             activeTab={sidebarTab}
             onChangeTab={setSidebarTab}
             isSotaraExample={isSotaraExample}
@@ -2616,17 +2658,17 @@ export function App() {
             }}
           />
 
-          <section className="flex min-h-[420px] min-w-0 flex-1 flex-col xl:flex-row">
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col xl:flex-row">
             {viewMode !== '3d' && (
               <div
                 className={`flex min-h-0 min-w-0 flex-1 flex-col ${
                   viewMode === 'split'
-                    ? 'border-b border-slate-200 xl:border-r xl:border-b-0'
+                    ? 'border-b border-[var(--border-hairline)] xl:border-r xl:border-b-0'
                     : ''
                 }`}
               >
-                {/* Barra GIS superior del panel 2D: CAD/Satélite + Capas de Mapa + Agua y Riego */}
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5">
+                {/* Barra GIS superior del panel 2D en escritorio (>=768px); en móvil el selector flotante de Capas siempre está visible */}
+                <div className="hidden shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 md:flex">
                   <div className="flex items-center gap-2">
                     <div className="flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-[11px] font-medium">
                       <button
@@ -2830,7 +2872,7 @@ export function App() {
                   </span>
                 </div>
 
-                <div className="relative min-h-0 flex-1">
+                <div className="relative flex min-h-0 h-full w-full flex-1">
                   {mode2D === 'satellite' ? (
                     <SatelliteMap2D
                       plotName={plotName}
@@ -2843,7 +2885,13 @@ export function App() {
                       satAlignment={satAlignment}
                       onChangeSatAlignment={setSatAlignment}
                       activeSatelliteId={activeSatelliteId}
-                      onChangeSatelliteId={setActiveSatelliteId}
+                      onChangeSatelliteId={(id) => {
+                        setActiveSatelliteId(id);
+                        setActiveMapBaseLayerId(id);
+                      }}
+                      activeBaseLayerId={activeMapBaseLayerId}
+                      onChangeBaseLayerId={setActiveMapBaseLayerId}
+                      onSwitchToCad={() => setMode2D('cad')}
                       onOpenApiKeys={() => setIsApiKeysOpen(true)}
                       apiKeyVersion={apiKeyVersion}
                       onEditVertexGps={handleUpdateVertexGps}
@@ -2854,11 +2902,14 @@ export function App() {
                       contourAnalysis={contourAnalysis}
                       flowAnalysis={flowAnalysis}
                       waterLayers={waterLayers}
+                      onChangeWaterLayers={handleChangeWaterLayers}
                       irrigation={irrigationDesign}
                       showIrrigationNetwork={showIrrigationNetwork}
+                      onToggleIrrigationNetwork={() => setShowIrrigationNetwork((v) => !v)}
                       isPlacingTank={isPlacingTank}
                       onPlaceTankAt={handlePlaceTankAt}
                       unsafeSpanIds={structuralEngineering.unsafeSpanIds}
+                      invalidateNonce={mapInvalidateNonce}
                     />
                   ) : (
                     <PlotCanvas2D
@@ -2901,6 +2952,11 @@ export function App() {
                       onPlaceTankAt={handlePlaceTankAt}
                       unsafeSpanIds={structuralEngineering.unsafeSpanIds}
                       unsafePostIds={structuralEngineering.unsafePostIds}
+                      apiKeyVersion={apiKeyVersion}
+                      onSelectMapBase={handleSelectUnifiedMapBase}
+                      onOpenApiKeys={() => setIsApiKeysOpen(true)}
+                      onChangeWaterLayers={handleChangeWaterLayers}
+                      onToggleIrrigationNetwork={() => setShowIrrigationNetwork((v) => !v)}
                       onRegisterSvgGetter={(getter) => {
                         svg2dGetterRef.current = getter;
                       }}
@@ -2911,7 +2967,7 @@ export function App() {
             )}
 
             {viewMode !== '2d' && (
-              <div className="relative min-h-[340px] min-w-0 flex-1">
+              <div className="relative min-h-0 flex-1">
                 <TrellisScene3D
                   vertices={vertices}
                   metrics={metrics}
@@ -2976,6 +3032,18 @@ export function App() {
           </section>
         </main>
       )}
+      <MobileBottomNav
+        viewMode={viewMode}
+        isFinanceOpen={isGrowthFinanceOpen}
+        onChangeViewMode={(next) => {
+          setIsGrowthFinanceOpen(false);
+          setViewMode(next);
+        }}
+        onOpenFinance={() => {
+          setGrowthFinanceTab('finance');
+          setIsGrowthFinanceOpen(true);
+        }}
+      />
       <DefineTerrainModal
         isOpen={isDefineTerrainOpen}
         onClose={() => setIsDefineTerrainOpen(false)}

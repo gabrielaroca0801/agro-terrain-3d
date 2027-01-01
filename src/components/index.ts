@@ -1,4 +1,6 @@
 export { HeaderBar, type SnapStepM, type ViewMode } from './HeaderBar';
+export { MobileBottomNav } from './MobileBottomNav';
+export { MapLayersSheet, type ActiveMapBaseChoice } from './MapLayersSheet';
 export { PlotCanvas2D } from './PlotCanvas2D';
 export { SatelliteMap2D } from './SatelliteMap2D';
 export { ControlSidebar, type SidebarTab } from './ControlSidebar';

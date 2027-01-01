@@ -21,6 +21,7 @@ import type { IrrigationDesignResult } from '../irrigation';
 import type { TrellisStructureSummary } from '../structure';
 import { getFieldWorkStatus, type FieldProgressMap } from '../ar';
 import type { SnapStepM } from './HeaderBar';
+import { MapLayersSheet, type ActiveMapBaseChoice } from './MapLayersSheet';
 
 interface PlotCanvas2DProps {
   vertices: PlotVertex[];
@@ -69,6 +70,12 @@ interface PlotCanvas2DProps {
   unsafeSpanIds?: string[];
   unsafePostIds?: string[];
   onRegisterSvgGetter?: (getter: (() => SVGSVGElement | null) | null) => void;
+  // Selector unificado de Mapas y Capas (siempre visible en 2D, incluso en Solo Plano)
+  apiKeyVersion?: number;
+  onSelectMapBase?: (next: ActiveMapBaseChoice) => void;
+  onOpenApiKeys?: () => void;
+  onChangeWaterLayers?: (patch: Partial<WaterLayerVisibility>) => void;
+  onToggleIrrigationNetwork?: () => void;
 }
 
 interface Camera {
@@ -139,6 +146,11 @@ export function PlotCanvas2D({
   unsafeSpanIds,
   unsafePostIds,
   onRegisterSvgGetter,
+  apiKeyVersion = 0,
+  onSelectMapBase,
+  onOpenApiKeys,
+  onChangeWaterLayers,
+  onToggleIrrigationNetwork,
 }: PlotCanvas2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -1947,9 +1959,23 @@ export function PlotCanvas2D({
         )}
       </div>
 
-      {/* Brújula de Norte Real y dirección de pendiente (esquina superior derecha) */}
-      <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-center gap-2">
-        <div className="ui-floating flex flex-col items-center rounded-lg px-2.5 py-2">
+      {/* Selector de Mapas Base y Capas (siempre visible z-[1000]) + Brújula Norte Real */}
+      <div className="pointer-events-none absolute top-3 right-3 z-[1000] flex flex-col items-end gap-2">
+        {onSelectMapBase && onOpenApiKeys && (
+          <MapLayersSheet
+            activeBase="cad-offline"
+            apiKeyVersion={apiKeyVersion}
+            onSelectBase={onSelectMapBase}
+            onOpenApiKeys={onOpenApiKeys}
+            waterLayers={waterLayers}
+            onChangeWaterLayers={onChangeWaterLayers}
+            showIrrigationNetwork={showIrrigationNetwork}
+            onToggleIrrigationNetwork={onToggleIrrigationNetwork}
+            atRiskPlantsCount={flowAnalysis?.atRiskPlantIds.length ?? 0}
+          />
+        )}
+
+        <div className="ui-floating hidden flex-col items-center rounded-lg px-2.5 py-2 sm:flex">
           <div className="relative flex h-16 w-16 items-center justify-center">
             <svg viewBox="-40 -40 80 80" className="h-16 w-16">
               <circle cx="0" cy="0" r="34" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.2" />

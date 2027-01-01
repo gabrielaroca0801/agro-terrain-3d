@@ -355,6 +355,12 @@ input[type='range']::-moz-range-thumb {
    ============================================================================ */
 
 /* Realce de nitidez únicamente sobre los tiles satelitales (sin afectar polígonos ni etiquetas) */
+.leaflet-container {
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+}
+
 .agro-sat-sharpen .leaflet-tile-pane,
 .agro-sat-sharpen .leaflet-agro-compare-pane-pane {
   filter: contrast(1.12) saturate(1.08);
