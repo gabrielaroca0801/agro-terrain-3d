@@ -20,7 +20,9 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Repeat,
   Satellite,
+  Sprout,
   Sun,
   Trash2,
   X,
@@ -68,6 +70,7 @@ import {
 } from '../geo';
 import type { PlantNode, PlantingLayoutResult } from '../layout';
 import type { IrrigationDesignResult } from '../irrigation';
+import type { CanopyClosureAudit, CropGrowthState } from '../agronomy';
 import type {
   GuyWireAnchor,
   PostSpec,
@@ -146,6 +149,11 @@ interface TrellisScene3DProps {
   onToggleIrrigationNetwork?: () => void;
   unsafeSpanIds?: string[];
   unsafePostIds?: string[];
+  // Línea de tiempo de crecimiento fenológico 3D (Bloque 8: Mes 0 a 24)
+  growthMonth?: number;
+  onChangeGrowthMonth?: (month: number) => void;
+  growthState?: CropGrowthState;
+  canopyAudit?: CanopyClosureAudit;
 }
 
 function getLodTier(activePlantCount: number): LodTier {
@@ -559,12 +567,14 @@ function PlantsInstancedLayer({
   getGroundYAt,
   getRoofYAt,
   lod,
+  growthState,
 }: {
   plants: PlantNode[];
   plantingConfig: PlantingLayoutResult['config'];
   getGroundYAt: (p: Point2D) => number;
   getRoofYAt: (p: Point2D) => number;
   lod: LodTier;
+  growthState?: CropGrowthState;
 }) {
   const activePlants = useMemo(() => plants.filter((p) => p.active), [plants]);
   const supportSystem = plantingConfig.supportSystem ?? 'trellis';
@@ -631,10 +641,15 @@ function PlantsInstancedLayer({
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
 
+    const stemFactor = growthState?.stemHeightFactor ?? 1.0;
+    const spreadFactor = growthState?.canopySpreadFactor ?? 1.0;
+    const fruitFactor = growthState?.fruitLoadFactor ?? 1.0;
+    const showFruits = lod === 'high' && fruitFactor > 0.15;
+
     stemMesh.count = activePlants.length;
     canopyMesh.count = activePlants.length;
     if (fruitMesh) {
-      fruitMesh.count = lod === 'high' ? activePlants.length * 3 : 0;
+      fruitMesh.count = showFruits ? activePlants.length * 3 : 0;
     }
 
     for (let i = 0; i < activePlants.length; i++) {
@@ -645,9 +660,11 @@ function PlantsInstancedLayer({
       const isMaracuya = pl.species === 'maracuya';
       const isSplitBlocks = plantingConfig.cropZoneMode === 'split_blocks';
 
-      // Tallo / tronco / tutor vertical adaptado al tipo de cultivo
-      const stemH = isOpenField ? spanH * 0.55 : isOrchard ? spanH * 0.65 : spanH;
-      const stemScaleXZ = isOrchard ? 3.2 : isOpenField ? 0.9 : 1.0;
+      // Tallo / guía trepadora escalada dinámicamente del Mes 0 (~24 cm) al Mes 24 (100%)
+      const adultStemH = isOpenField ? spanH * 0.55 : isOrchard ? spanH * 0.65 : spanH;
+      const stemH = Math.max(0.22, 0.22 + (adultStemH - 0.22) * stemFactor);
+      const baseStemXZ = isOrchard ? 3.2 : isOpenField ? 0.9 : 1.0;
+      const stemScaleXZ = baseStemXZ * (0.45 + 0.55 * stemFactor);
       dummy.position.set(pl.pos.x, gy + stemH * 0.5, pl.pos.y);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(stemScaleXZ, stemH, stemScaleXZ);
@@ -656,30 +673,35 @@ function PlantsInstancedLayer({
       color.set(isOrchard ? '#5c3a21' : isMaracuya ? '#3f7d20' : '#2d6a3e');
       stemMesh.setColorAt(i, color);
 
-      // Copa adulta adaptada al cultivo (emparrado plano vs arbusto/árbol redondeado)
-      const canopyY = isTrellis
+      // Copa escalada por spreadFactor: en enredaderas trepa hasta el alambre y luego se extiende por el techo
+      const effectiveCanopyR = Math.max(0.14, canopyR * spreadFactor);
+      const climbingOnTwine = (isTrellis || isEspaldera) && stemFactor < 0.85;
+      const adultCanopyY = isTrellis
         ? ry + 0.04
         : isEspaldera
           ? gy + spanH * 0.72
           : isOpenField
-            ? gy + spanH * 0.68
-            : gy + spanH * 0.78;
-      const canopyScaleY = isTrellis
-        ? 0.24
-        : isEspaldera
-          ? canopyR * 0.75
-          : isOpenField
-            ? canopyR * 0.95
-            : canopyR * 0.85;
+            ? gy + stemH * 1.15
+            : gy + stemH * 1.12;
+      const canopyY = climbingOnTwine ? gy + stemH + 0.06 : adultCanopyY;
+      const canopyScaleY = climbingOnTwine
+        ? Math.max(0.16, effectiveCanopyR * 0.95)
+        : isTrellis
+          ? 0.14 + 0.12 * spreadFactor
+          : isEspaldera
+            ? effectiveCanopyR * 0.75
+            : isOpenField
+              ? effectiveCanopyR * 0.95
+              : effectiveCanopyR * 0.85;
       dummy.position.set(pl.pos.x, canopyY, pl.pos.y);
       dummy.rotation.set(0, (i * 1.17) % Math.PI, 0);
-      dummy.scale.set(canopyR, canopyScaleY, canopyR);
+      dummy.scale.set(effectiveCanopyR, canopyScaleY, effectiveCanopyR);
       dummy.updateMatrix();
       canopyMesh.setMatrixAt(i, dummy.matrix);
 
-      if (pl.overlapSeverity === 'danger') {
+      if (pl.overlapSeverity === 'danger' && spreadFactor >= 0.75) {
         color.set('#dc2626');
-      } else if (pl.overlapSeverity === 'warning') {
+      } else if (pl.overlapSeverity === 'warning' && spreadFactor >= 0.75) {
         color.set('#f59e0b');
       } else if (!isSplitBlocks && plantingConfig.cropColorHex) {
         color.set(plantingConfig.cropColorHex);
@@ -690,17 +712,19 @@ function PlantsInstancedLayer({
       }
       canopyMesh.setColorAt(i, color);
 
-      // Frutos colgando / visibles (solo en LOD Alto < 300 plantas)
-      if (fruitMesh && lod === 'high') {
+      // Frutos visibles únicamente cuando fruitLoadFactor > 0.15 (en LOD Alto)
+      if (fruitMesh && showFruits) {
         const fruitColor =
-          !isSplitBlocks && plantingConfig.fruitColorHex
+          growthState?.fruitColorHex ??
+          (!isSplitBlocks && plantingConfig.fruitColorHex
             ? plantingConfig.fruitColorHex
             : isMaracuya
               ? '#facc15'
-              : '#fb923c';
+              : '#fb923c');
         color.set(fruitColor);
-        const fR = Math.max(0.14, canopyR * 0.35);
-        const fY = isTrellis ? ry - 0.15 : canopyY - canopyScaleY * 0.2;
+        const fR = Math.max(0.12, effectiveCanopyR * 0.36);
+        const fY = isTrellis ? ry - 0.14 : canopyY - canopyScaleY * 0.18;
+        const fScale = (isOpenField ? 0.72 : 1.0) * (0.45 + 0.55 * fruitFactor);
         const offsets: [number, number, number][] = [
           [fR, fY, fR * 0.6],
           [-fR * 0.9, fY - 0.02, -fR * 0.7],
@@ -710,7 +734,7 @@ function PlantsInstancedLayer({
           const idx = i * 3 + f;
           dummy.position.set(pl.pos.x + offsets[f][0], offsets[f][1], pl.pos.y + offsets[f][2]);
           dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(isOpenField ? 0.75 : 1, isOpenField ? 0.75 : 1, isOpenField ? 0.75 : 1);
+          dummy.scale.set(fScale, fScale, fScale);
           dummy.updateMatrix();
           fruitMesh.setMatrixAt(idx, dummy.matrix);
           fruitMesh.setColorAt(idx, color);
@@ -726,7 +750,7 @@ function PlantsInstancedLayer({
     if (canopyMesh.instanceColor) canopyMesh.instanceColor.needsUpdate = true;
     canopyMesh.computeBoundingSphere();
 
-    if (fruitMesh && lod === 'high') {
+    if (fruitMesh && showFruits) {
       fruitMesh.instanceMatrix.needsUpdate = true;
       if (fruitMesh.instanceColor) fruitMesh.instanceColor.needsUpdate = true;
       fruitMesh.computeBoundingSphere();
@@ -739,6 +763,10 @@ function PlantsInstancedLayer({
     fruitCapacity,
     getGroundYAt,
     getRoofYAt,
+    growthState?.canopySpreadFactor,
+    growthState?.fruitColorHex,
+    growthState?.fruitLoadFactor,
+    growthState?.stemHeightFactor,
     isEspaldera,
     isOpenField,
     isOrchard,
@@ -1563,6 +1591,10 @@ export function TrellisScene3D({
   onToggleIrrigationNetwork,
   unsafeSpanIds,
   unsafePostIds,
+  growthMonth = 18,
+  onChangeGrowthMonth,
+  growthState,
+  canopyAudit,
 }: TrellisScene3DProps) {
   const { t } = useI18n();
   const [cameraMode, setCameraMode] = useState<CameraMode3D>('orbit');
@@ -1586,6 +1618,29 @@ export function TrellisScene3D({
   const [satTexture, setSatTexture] = useState<THREE.CanvasTexture | null>(null);
   const [autoWalk, setAutoWalk] = useState(false);
   const [aisleIdx, setAisleIdx] = useState(0);
+  const [isGrowthPlaying, setIsGrowthPlaying] = useState(false);
+  const [loopGrowthAnim, setLoopGrowthAnim] = useState(true);
+  const growthMonthRef = useRef(growthMonth);
+  growthMonthRef.current = growthMonth;
+
+  // Animación fluida Mes 0 -> 24 en ~10 segundos (24 meses / 0.096 cada 40ms) sin disparar DEM/clima
+  useEffect(() => {
+    if (!isGrowthPlaying || !onChangeGrowthMonth) return;
+    const timer = window.setInterval(() => {
+      const next = growthMonthRef.current + 0.096;
+      if (next >= 24) {
+        if (loopGrowthAnim) {
+          onChangeGrowthMonth(0);
+        } else {
+          onChangeGrowthMonth(24);
+          setIsGrowthPlaying(false);
+        }
+      } else {
+        onChangeGrowthMonth(Number(next.toFixed(2)));
+      }
+    }, 40);
+    return () => window.clearInterval(timer);
+  }, [isGrowthPlaying, loopGrowthAnim, onChangeGrowthMonth]);
 
   const lod = getLodTier(plantingLayout.stats.activeCount);
   const enableShadows = lod !== 'low';
@@ -1838,13 +1893,14 @@ export function TrellisScene3D({
         {/* InstancedMesh #2: TODOS los anclajes/muertos de tensores */}
         <AnchorsInstancedMesh anchors={structure.anchors} getGroundYAt={getGroundYAt} lod={lod} />
 
-        {/* InstancedMesh #3 y #4 (+ frutos en LOD alto): TODAS las plantas */}
+        {/* InstancedMesh #3 y #4 (+ frutos en LOD alto): TODAS las plantas con escala fenológica Mes 0–24 */}
         <PlantsInstancedLayer
           plants={plantingLayout.plants}
           plantingConfig={plantingLayout.config}
           getGroundYAt={getGroundYAt}
           getRoofYAt={getRoofYAt}
           lod={lod}
+          growthState={growthState}
         />
 
         {/* EXACTAMENTE 2 THREE.LineSegments: (1) Cal. 12 + Tensores, (2) Malla 60 cm */}
@@ -2806,32 +2862,110 @@ export function TrellisScene3D({
           </div>
         </div>
 
-        {cameraMode === 'orbit' && (
-          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white/94 p-1 text-[11px] font-semibold text-slate-700 shadow-xs">
-            <button
-              type="button"
-              onClick={() => setOrbitPresetKey(`iso-${Date.now()}`)}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-slate-100"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>Isométrica</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setOrbitPresetKey(`low-${Date.now()}`)}
-              className="rounded-lg px-2 py-1 hover:bg-slate-100"
-            >
-              Bajo techo
-            </button>
-            <button
-              type="button"
-              onClick={() => setOrbitPresetKey(`top-${Date.now()}`)}
-              className="rounded-lg px-2 py-1 hover:bg-slate-100"
-            >
-              Superior
-            </button>
-          </div>
-        )}
+        {/* Controles derechos: Línea de Tiempo de Crecimiento 3D (Mes 0–24) + Vistas rápidas */}
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+          {onChangeGrowthMonth && growthState && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200/90 bg-white/95 px-2.5 py-1.5 text-[11px] shadow-sm backdrop-blur-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isGrowthPlaying && growthMonth >= 23.8) {
+                    onChangeGrowthMonth(0);
+                  }
+                  setIsGrowthPlaying((v) => !v);
+                }}
+                title={isGrowthPlaying ? 'Pausar simulación de crecimiento' : 'Animar crecimiento de Mes 0 a Mes 24 (~10 s)'}
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-bold transition ${
+                  isGrowthPlaying
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200 hover:bg-emerald-100'
+                }`}
+              >
+                {isGrowthPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                <span>{isGrowthPlaying ? 'Pausa' : 'Crecer'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLoopGrowthAnim((v) => !v)}
+                title={loopGrowthAnim ? 'Bucle activado' : 'Bucle desactivado'}
+                className={`rounded-md p-1 transition ${
+                  loopGrowthAnim
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                }`}
+              >
+                <Repeat className="h-3 w-3" />
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                <Sprout className="h-3.5 w-3.5 text-emerald-700" />
+                <span className="font-mono-tabular font-extrabold text-slate-900">
+                  Mes {Math.round(growthMonth)}/24
+                </span>
+              </div>
+
+              <input
+                type="range"
+                aria-label="Línea de tiempo de crecimiento del cultivo en meses"
+                min={0}
+                max={24}
+                step={0.25}
+                value={growthMonth}
+                onChange={(e) => {
+                  setIsGrowthPlaying(false);
+                  onChangeGrowthMonth(Number(e.target.value));
+                }}
+                className="h-1.5 w-24 cursor-pointer accent-emerald-700 sm:w-28"
+              />
+
+              <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 ring-1 ring-emerald-200/80">
+                {growthState.stageName}
+              </span>
+
+              {canopyAudit && (
+                <span
+                  title={canopyAudit.statusMessage}
+                  className={`font-mono-tabular rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                    canopyAudit.needsThinningPruning
+                      ? 'bg-amber-100 text-amber-950 ring-1 ring-amber-300'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  Copa {canopyAudit.coveragePercent.toFixed(0)}%
+                  {canopyAudit.needsThinningPruning ? ` · Podar (${canopyAudit.overlappingPairsCount})` : ''}
+                </span>
+              )}
+            </div>
+          )}
+
+          {cameraMode === 'orbit' && (
+            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white/94 p-1 text-[11px] font-semibold text-slate-700 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setOrbitPresetKey(`iso-${Date.now()}`)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-slate-100"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Isométrica</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrbitPresetKey(`low-${Date.now()}`)}
+                className="rounded-lg px-2 py-1 hover:bg-slate-100"
+              >
+                Bajo techo
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrbitPresetKey(`top-${Date.now()}`)}
+                className="rounded-lg px-2 py-1 hover:bg-slate-100"
+              >
+                Superior
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -39,6 +39,7 @@ interface HeaderBarProps {
   radarSlot?: ReactNode;
   climateSlot?: ReactNode;
   engineeringSlot?: ReactNode;
+  financeSlot?: ReactNode;
   onLoadSotaraExample: () => void;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
@@ -74,6 +75,7 @@ export function HeaderBar({
   radarSlot,
   climateSlot,
   engineeringSlot,
+  financeSlot,
   onLoadSotaraExample,
   viewMode,
   onChangeViewMode,
@@ -228,6 +230,7 @@ export function HeaderBar({
         {radarSlot}
         {climateSlot}
         {engineeringSlot}
+        {financeSlot}
 
         <button
           type="button"

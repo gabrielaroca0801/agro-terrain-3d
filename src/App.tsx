@@ -8,6 +8,8 @@ import {
   CoverageRadarWidget,
   DefineTerrainModal,
   EngineeringHeaderPill,
+  FinanceHeaderPill,
+  GrowthFinanceModal,
   HeaderBar,
   HydrologyClimateModal,
   IrrigationEngineeringModal,
@@ -18,6 +20,7 @@ import {
   TrellisScene3D,
   WaterLayersToolbar,
   type EngineeringModalTab,
+  type GrowthFinanceModalTab,
   type LocalImportUiState,
   type SidebarTab,
   type SnapStepM,
@@ -96,17 +99,34 @@ import {
 import {
   DEFAULT_ENGINEERING_CONFIG,
   DEFAULT_STRUCTURE_CONFIG,
+  DEFAULT_UNIT_PRICES_COP,
+  DEFAULT_UNIT_PRICES_USD,
   computeBillOfMaterials,
+  computeProjectBudget,
   computeStructuralEngineering,
   type StructuralEngineeringConfig,
   type StructureConfig,
 } from './structure';
 import {
   DEFAULT_IRRIGATION_CONFIG,
+  DEFAULT_IRRIGATION_PRICES_COP,
+  DEFAULT_IRRIGATION_PRICES_USD,
+  computeIrrigationBudget,
   computeIrrigationDesign,
   getRecommendedCropIrrigationPreset,
   type IrrigationConfig,
 } from './irrigation';
+import {
+  auditCanopyClosureAtMonth,
+  evaluateCropGrowthAtMonth,
+  getDefaultPlantingDateIso,
+  resolveGrowthCropId,
+} from './agronomy';
+import {
+  computeCashFlowProjection,
+  createDefaultCashFlowConfig,
+  type CashFlowConfig,
+} from './economics';
 import {
   buildPlotProgressFingerprint,
   loadFieldProgress,
@@ -306,6 +326,18 @@ export function App() {
   const [hasManualWindOverride, setHasManualWindOverride] = useState(false);
   const [isEngineeringModalOpen, setIsEngineeringModalOpen] = useState(false);
   const [engineeringModalTab, setEngineeringModalTab] = useState<EngineeringModalTab>('irrigation');
+
+  // Bloque 8: Crecimiento Fenológico 3D (Mes 0–24), Flujo de Caja / ROI y Calendario .ics
+  const [growthMonth, setGrowthMonth] = useState<number>(18);
+  const [cashFlowConfig, setCashFlowConfig] = useState<CashFlowConfig>(() =>
+    createDefaultCashFlowConfig('maracuya', 'COP'),
+  );
+  const [climateDelayOverride, setClimateDelayOverride] = useState<number | null>(null);
+  const [plantingDateIso, setPlantingDateIso] = useState<string>(() =>
+    getDefaultPlantingDateIso(14),
+  );
+  const [isGrowthFinanceOpen, setIsGrowthFinanceOpen] = useState(false);
+  const [growthFinanceTab, setGrowthFinanceTab] = useState<GrowthFinanceModalTab>('finance');
   const [fieldProgress, setFieldProgress] = useState<FieldProgressMap>({});
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
@@ -669,6 +701,13 @@ export function App() {
       emittersPerPlant: irPreset.emittersPerPlant,
       emitterFlowLph: irPreset.emitterFlowLph,
     }));
+    const nextGrowthCrop = resolveGrowthCropId(profile.id);
+    setCashFlowConfig((prev) => ({
+      ...createDefaultCashFlowConfig(nextGrowthCrop, prev.currency),
+      scenario: prev.scenario,
+      includeIrrigationInCapex: prev.includeIrrigationInCapex,
+    }));
+    setClimateDelayOverride(null);
   }, []);
 
   const handleAddCustomCrop = useCallback((profile: CropProfile) => {
@@ -1399,6 +1438,120 @@ export function App() {
     [engineeringConfig, structure],
   );
 
+  // =========================================================================
+  // BLOQUE 8: Crecimiento Fenológico 3D (Mes 0–24), Flujo de Caja / ROI y .ics
+  // =========================================================================
+  const activeGrowthCropId = useMemo(
+    () =>
+      resolveGrowthCropId(
+        plantingConfig.cropProfileId,
+        plantingConfig.cropZoneMode,
+        suitabilityReport.altitudeMsnm,
+      ),
+    [plantingConfig.cropProfileId, plantingConfig.cropZoneMode, suitabilityReport.altitudeMsnm],
+  );
+
+  const suggestedClimateDelayPercent = useMemo(() => {
+    const ev = suitabilityReport.activeEvaluation;
+    const hasColdFinding = ev.findings.some(
+      (f) =>
+        (f.factor === 'altitude' || f.factor === 'temperature') &&
+        (f.severity === 'danger' || f.severity === 'warning') &&
+        (f.title.toLowerCase().includes('fría') ||
+          f.title.toLowerCase().includes('fresca') ||
+          f.title.toLowerCase().includes('límite') ||
+          f.title.toLowerCase().includes('fuera de piso')),
+    );
+    if (ev.level === 'high-risk' && hasColdFinding) return 20;
+    if (hasColdFinding) return 15;
+    return 0;
+  }, [suitabilityReport.activeEvaluation]);
+
+  const effectiveClimateDelayPercent = climateDelayOverride ?? suggestedClimateDelayPercent;
+
+  const growthState = useMemo(
+    () => evaluateCropGrowthAtMonth(activeGrowthCropId, growthMonth, effectiveClimateDelayPercent),
+    [activeGrowthCropId, effectiveClimateDelayPercent, growthMonth],
+  );
+
+  const activePlantPositions = useMemo(
+    () => plantingLayout.plants.filter((p) => p.active).map((p) => p.pos),
+    [plantingLayout.plants],
+  );
+
+  const canopyAudit = useMemo(
+    () =>
+      auditCanopyClosureAtMonth(
+        activeGrowthCropId,
+        growthMonth,
+        activePlantPositions,
+        plantingLayout.config.canopyRadiusM,
+        metrics.areaM2,
+        effectiveClimateDelayPercent,
+      ),
+    [
+      activeGrowthCropId,
+      activePlantPositions,
+      effectiveClimateDelayPercent,
+      growthMonth,
+      metrics.areaM2,
+      plantingLayout.config.canopyRadiusM,
+    ],
+  );
+
+  const handleChangeCashFlowConfig = useCallback((patch: Partial<CashFlowConfig>) => {
+    setCashFlowConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  // CAPEX conectado automáticamente al BOM real + presupuesto de riego en la moneda elegida
+  const liveCapexBreakdown = useMemo(() => {
+    const bom = computeBillOfMaterials(plantingLayout, structure);
+    const cur = cashFlowConfig.currency;
+    const baseBudget = computeProjectBudget(
+      bom,
+      metrics.areaM2,
+      cur,
+      cur === 'COP' ? DEFAULT_UNIT_PRICES_COP : DEFAULT_UNIT_PRICES_USD,
+    );
+    const irBudget = computeIrrigationBudget(
+      irrigationDesign.bom,
+      cur,
+      cur === 'COP' ? DEFAULT_IRRIGATION_PRICES_COP : DEFAULT_IRRIGATION_PRICES_USD,
+    );
+    const totalCapex =
+      baseBudget.totalCost + (cashFlowConfig.includeIrrigationInCapex ? irBudget.totalCost : 0);
+    return {
+      structureCapex: baseBudget.totalCost,
+      irrigationCapex: irBudget.totalCost,
+      totalCapex,
+    };
+  }, [
+    cashFlowConfig.currency,
+    cashFlowConfig.includeIrrigationInCapex,
+    irrigationDesign.bom,
+    metrics.areaM2,
+    plantingLayout,
+    structure,
+  ]);
+
+  const cashFlowReport = useMemo(
+    () =>
+      computeCashFlowProjection({
+        cropId: activeGrowthCropId,
+        activePlantsCount: plantingLayout.stats.activeCount,
+        initialCapex: liveCapexBreakdown.totalCapex,
+        config: cashFlowConfig,
+        climateDelayPercent: effectiveClimateDelayPercent,
+      }),
+    [
+      activeGrowthCropId,
+      cashFlowConfig,
+      effectiveClimateDelayPercent,
+      liveCapexBreakdown.totalCapex,
+      plantingLayout.stats.activeCount,
+    ],
+  );
+
   const isSmallPlot = useMemo(
     () => isSmallPlotForDem(metrics.bounds, metrics.areaM2),
     [metrics.areaM2, metrics.bounds],
@@ -1937,6 +2090,15 @@ export function App() {
             }}
           />
         }
+        financeSlot={
+          <FinanceHeaderPill
+            report={cashFlowReport}
+            onClick={() => {
+              setGrowthFinanceTab('finance');
+              setIsGrowthFinanceOpen(true);
+            }}
+          />
+        }
         onLoadSotaraExample={handleResetAll}
         viewMode={viewMode}
         onChangeViewMode={setViewMode}
@@ -2274,6 +2436,10 @@ export function App() {
                   onToggleIrrigationNetwork={() => setShowIrrigationNetwork((v) => !v)}
                   unsafeSpanIds={structuralEngineering.unsafeSpanIds}
                   unsafePostIds={structuralEngineering.unsafePostIds}
+                  growthMonth={growthMonth}
+                  onChangeGrowthMonth={setGrowthMonth}
+                  growthState={growthState}
+                  canopyAudit={canopyAudit}
                 />
               </div>
             )}
@@ -2354,6 +2520,28 @@ export function App() {
         onChangeEngineeringConfig={handleChangeEngineeringConfig}
         engineering={structuralEngineering}
         historicalMaxWindKmh={climateData?.historical?.maxHistoricalWindKmh ?? null}
+      />
+      <GrowthFinanceModal
+        isOpen={isGrowthFinanceOpen}
+        initialTab={growthFinanceTab}
+        onClose={() => setIsGrowthFinanceOpen(false)}
+        plotName={plotName}
+        cropId={activeGrowthCropId}
+        cropName={plantingConfig.cropName ?? growthState.cropName}
+        activePlantsCount={plantingLayout.stats.activeCount}
+        totalPostsCount={structure.stats.totalPosts}
+        hasOverheadStructure={structuralEngineering.hasOverheadStructure}
+        cashFlowConfig={cashFlowConfig}
+        onChangeCashFlowConfig={handleChangeCashFlowConfig}
+        cashFlowReport={cashFlowReport}
+        structureCapex={liveCapexBreakdown.structureCapex}
+        irrigationCapex={liveCapexBreakdown.irrigationCapex}
+        suggestedClimateDelayPercent={suggestedClimateDelayPercent}
+        climateDelayPercent={effectiveClimateDelayPercent}
+        onChangeClimateDelayPercent={setClimateDelayOverride}
+        canopyAudit={canopyAudit}
+        plantingDateIso={plantingDateIso}
+        onChangePlantingDateIso={setPlantingDateIso}
       />
     </div>
   );
