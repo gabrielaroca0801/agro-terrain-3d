@@ -9,6 +9,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { FIELD_STATUS_META, getFieldWorkStatus } from '../ar';
 import { formatCardinalFromAzimuth, localToGps, resolveElevationSourceId } from '../geo';
+import { saveOrShareFile } from '../mobile';
 import { slugifyFilename, type EngineeringProjectSnapshot } from './types';
 
 function formatMoney(amount: number, currency: 'COP' | 'USD'): string {
@@ -656,11 +657,10 @@ export function generateTechnicalPdfBlob(snapshot: EngineeringProjectSnapshot): 
  */
 export function downloadTechnicalPdf(snapshot: EngineeringProjectSnapshot): Blob {
   const blob = generateTechnicalPdfBlob(snapshot);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `reporte-tecnico-${slugifyFilename(snapshot.plotName)}.pdf`;
-  a.click();
-  URL.revokeObjectURL(url);
+  void saveOrShareFile(
+    `reporte-tecnico-${slugifyFilename(snapshot.plotName)}.pdf`,
+    blob,
+    'application/pdf',
+  );
   return blob;
 }

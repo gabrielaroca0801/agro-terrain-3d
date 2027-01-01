@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { saveOrShareFile } from '../mobile';
 import {
   Circle,
   CircleMarker,
@@ -426,13 +427,11 @@ export function SatelliteMap2D({
         vertexIds: vertices.map((v) => v.id),
       },
     );
-    const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'lote-agro-terrain.kml';
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(
+      'lote-agro-terrain.kml',
+      kml,
+      'application/vnd.google-earth.kml+xml;charset=utf-8',
+    );
     setEarthKmlNotice(true);
     window.setTimeout(() => setEarthKmlNotice(false), 4500);
   };

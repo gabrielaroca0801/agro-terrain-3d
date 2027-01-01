@@ -5,6 +5,7 @@
  */
 
 import type { Point2D } from '../geo';
+import { saveOrShareFile } from '../mobile';
 import { slugifyFilename, type EngineeringProjectSnapshot } from './types';
 
 interface DxfLayerSpec {
@@ -321,11 +322,9 @@ export function buildDxfContent(snapshot: EngineeringProjectSnapshot): string {
 
 export function downloadDxfFile(snapshot: EngineeringProjectSnapshot): void {
   const content = buildDxfContent(snapshot);
-  const blob = new Blob([content], { type: 'application/dxf;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${slugifyFilename(snapshot.plotName)}.dxf`;
-  a.click();
-  URL.revokeObjectURL(url);
+  void saveOrShareFile(
+    `${slugifyFilename(snapshot.plotName)}.dxf`,
+    content,
+    'application/dxf;charset=utf-8;',
+  );
 }

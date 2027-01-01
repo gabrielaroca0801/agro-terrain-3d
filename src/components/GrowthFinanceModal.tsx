@@ -22,6 +22,7 @@ import {
   type CanopyClosureAudit,
   type GrowthCropId,
 } from '../agronomy';
+import { saveOrShareFile } from '../mobile';
 import {
   FINANCIAL_SCENARIO_META,
   createDefaultCashFlowConfig,
@@ -170,24 +171,12 @@ export function GrowthFinanceModal({
 
   const handleExportFinanceCsv = () => {
     const csv = generateCashFlowCsv(cashFlowReport, plotName);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `flujo-caja-${cropId}-24m.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(`flujo-caja-${cropId}-24m.csv`, csv, 'text/csv;charset=utf-8;');
   };
 
   const handleDownloadIcs = () => {
     const ics = buildIcsCalendar(calendarTasks, plotName);
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `calendario-${cropId}.ics`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(`calendario-${cropId}.ics`, ics, 'text/calendar;charset=utf-8;');
   };
 
   const handleCopySchedule = async () => {

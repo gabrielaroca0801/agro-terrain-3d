@@ -22,6 +22,7 @@ import {
   type FieldProgressMap,
   type FieldWorkStatus,
 } from '../ar';
+import { saveOrShareFile } from '../mobile';
 import {
   SOTARA_PLOT_METADATA,
   formatCardinalFromAzimuth,
@@ -196,14 +197,8 @@ export function StakingAndBomView({
   const handleExportCsv = () => {
     const baseCsv = generateStakingCsv(filteredRows);
     const csv = appendIrrigationAndCuttingToCsv(baseCsv, irrigation, engineering);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
     const suffix = filter === 'posts' ? 'postes' : filter === 'plants' ? 'plantas' : 'todo';
-    a.href = url;
-    a.download = `replanteo-sotara-${suffix}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(`replanteo-sotara-${suffix}.csv`, csv, 'text/csv;charset=utf-8;');
   };
 
   const handleDownloadSvgPlan = () => {
@@ -211,15 +206,11 @@ export function StakingAndBomView({
     if (!svgEl) return;
     const serializer = new XMLSerializer();
     const raw = serializer.serializeToString(svgEl);
-    const blob = new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n${raw}`], {
-      type: 'image/svg+xml;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'plano-replanteo-sotara.svg';
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(
+      'plano-replanteo-sotara.svg',
+      `<?xml version="1.0" encoding="UTF-8"?>\n${raw}`,
+      'image/svg+xml;charset=utf-8',
+    );
   };
 
   const handlePrint = () => {

@@ -5,6 +5,7 @@
 
 import { getFieldWorkStatus } from '../ar';
 import { localToGps } from '../geo';
+import { saveOrShareFile } from '../mobile';
 import { slugifyFilename, type EngineeringProjectSnapshot } from './types';
 
 export interface GeoJsonFeature {
@@ -244,13 +245,9 @@ export function buildGeoJson(snapshot: EngineeringProjectSnapshot): GeoJsonFeatu
 
 export function downloadGeoJsonFile(snapshot: EngineeringProjectSnapshot): void {
   const fc = buildGeoJson(snapshot);
-  const blob = new Blob([JSON.stringify(fc, null, 2)], {
-    type: 'application/geo+json;charset=utf-8;',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${slugifyFilename(snapshot.plotName)}.geojson`;
-  a.click();
-  URL.revokeObjectURL(url);
+  void saveOrShareFile(
+    `${slugifyFilename(snapshot.plotName)}.geojson`,
+    JSON.stringify(fc, null, 2),
+    'application/geo+json;charset=utf-8;',
+  );
 }

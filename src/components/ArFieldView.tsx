@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getNativeCurrentPosition } from '../mobile';
 import {
   Activity,
   ArrowDown,
@@ -762,27 +763,18 @@ export function ArFieldView({
   };
 
   const handleSnapSensorToGps = () => {
-    if (!navigator.geolocation) {
-      flashToast('GPS no disponible en este navegador.');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const local = gpsToLocal(
-          { lat: pos.coords.latitude, lng: pos.coords.longitude },
-          frame,
-        );
+    void getNativeCurrentPosition({ enableHighAccuracy: true, timeout: 10000 })
+      .then((pos) => {
+        const local = gpsToLocal({ lat: pos.lat, lng: pos.lng }, frame);
         engineRef.current?.setCameraSensorPosition(local.x, local.y, 0);
         setStandPointId('GPS');
         flashToast(
-          `GPS aplicado (±${Math.round(pos.coords.accuracy)} m) -> (${local.x.toFixed(1)}, ${local.y.toFixed(1)} m).`,
+          `GPS aplicado (±${Math.round(pos.accuracy)} m) -> (${local.x.toFixed(1)}, ${local.y.toFixed(1)} m).`,
         );
-      },
-      (err) => {
-        flashToast(`Error GPS: ${err.message}`);
-      },
-      { enableHighAccuracy: true, timeout: 6000 },
-    );
+      })
+      .catch((err) => {
+        flashToast(`Error GPS: ${err instanceof Error ? err.message : 'No disponible'}`);
+      });
   };
 
   const cardSurface = highSunMode

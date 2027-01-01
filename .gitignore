@@ -4,3 +4,12 @@ dist/
 .env.local
 .DS_Store
 *.log
+
+# Temporales de compilación Android (se conserva la configuración base de android/ para GitHub Actions)
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/captures/
+*.keystore
+*.jks

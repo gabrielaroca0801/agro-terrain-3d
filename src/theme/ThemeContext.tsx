@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { syncNativeStatusBar } from '../mobile';
 
 export type AppTheme = 'day' | 'graphite' | 'sunlight';
 
@@ -63,6 +64,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     if (meta) {
       meta.setAttribute('content', THEME_META_COLOR[theme]);
     }
+    void syncNativeStatusBar(theme);
   }, [theme]);
 
   return (

@@ -15,8 +15,8 @@ export default defineConfig({
         short_name: 'AgroTerrain3D',
         description:
           'Simulador 2D/3D offline para replanteo, siembra, estructura de emparrado y presupuesto agrícola en campo.',
-        theme_color: '#047857',
-        background_color: '#f4f6f4',
+        theme_color: '#1E5631',
+        background_color: '#F5F4F0',
         display: 'standalone',
         orientation: 'any',
         start_url: '/',
@@ -40,7 +40,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Permite precachear el bundle de Three.js + Turf.js + Worker para uso 100% offline en campo
+        // Permite precachear los chunks de Three.js + Turf.js + Worker para uso 100% offline en campo
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         runtimeCaching: [
@@ -89,7 +89,67 @@ export default defineConfig({
       },
     }),
   ],
-server: {
-  allowedHosts: ['.trycloudflare.com'],
-},
+  build: {
+    // Three.js v0.188 core es un único módulo ES indivisible (~764 kB minificado / ~196 kB gzip)
+    chunkSizeWarningLimit: 800,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          const norm = id.replace(/\\/g, '/');
+
+          if (norm.includes('/node_modules/three/build/')) {
+            return 'vendor-three';
+          }
+          if (
+            norm.includes('/node_modules/three/examples/') ||
+            norm.includes('/node_modules/@react-three/') ||
+            norm.includes('/node_modules/three-stdlib/') ||
+            norm.includes('/node_modules/troika-') ||
+            norm.includes('/node_modules/camera-controls/') ||
+            norm.includes('/node_modules/maath/') ||
+            norm.includes('/node_modules/zustand/') ||
+            norm.includes('/node_modules/its-fine/')
+          ) {
+            return 'vendor-r3f';
+          }
+          if (
+            norm.includes('/node_modules/leaflet/') ||
+            norm.includes('/node_modules/react-leaflet/') ||
+            norm.includes('/node_modules/@react-leaflet/')
+          ) {
+            return 'vendor-maps';
+          }
+          if (
+            norm.includes('/node_modules/geotiff/') ||
+            norm.includes('/node_modules/proj4/') ||
+            norm.includes('/node_modules/@turf/')
+          ) {
+            return 'vendor-geo';
+          }
+          if (
+            norm.includes('/node_modules/jspdf/') ||
+            norm.includes('/node_modules/jspdf-autotable/')
+          ) {
+            return 'vendor-pdf';
+          }
+          if (norm.includes('/node_modules/@capacitor/')) {
+            return 'vendor-capacitor';
+          }
+          if (
+            norm.includes('/node_modules/react/') ||
+            norm.includes('/node_modules/react-dom/') ||
+            norm.includes('/node_modules/scheduler/') ||
+            norm.includes('/node_modules/lucide-react/')
+          ) {
+            return 'vendor-react';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
+  server: {
+    allowedHosts: ['.trycloudflare.com'],
+  },
 });

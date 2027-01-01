@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CircleDot, Construction, Droplets, Grid, MapPin, Sprout } from 'lucide-react';
 import {
   ApiKeysModal,
-  ArFieldView,
   ClimateHeaderPill,
   ControlSidebar,
   CoverageRadarWidget,
@@ -137,11 +136,14 @@ import {
 import {
   downloadDxfFile,
   downloadGeoJsonFile,
-  downloadTechnicalPdf,
-  rasterizeSvgElementToPng,
   slugifyFilename,
   type EngineeringProjectSnapshot,
 } from './export';
+import { initNativeAppShell, saveOrShareFile } from './mobile';
+
+const ArFieldView = lazy(() =>
+  import('./components/ArFieldView').then((m) => ({ default: m.ArFieldView })),
+);
 import {
   buildPlotProgressFingerprint,
   loadFieldProgress,
@@ -362,6 +364,7 @@ export function App() {
   );
   const [isGrowthFinanceOpen, setIsGrowthFinanceOpen] = useState(false);
   const [growthFinanceTab, setGrowthFinanceTab] = useState<GrowthFinanceModalTab>('finance');
+  const [nativeBackHint, setNativeBackHint] = useState<string | null>(null);
   const [fieldProgress, setFieldProgress] = useState<FieldProgressMap>({});
   const [ioFeedback, setIoFeedback] = useState<{
     kind: 'success' | 'error';
@@ -388,6 +391,67 @@ export function App() {
     }, 90);
     return () => window.clearInterval(timer);
   }, [isSunPlaying]);
+
+  // Puente Nativo Android (Bloque 10): botón físico Atrás cierra modales o vuelve a Plano 2D antes de minimizar
+  const nativeBackStateRef = useRef({
+    isDefineTerrainOpen,
+    isPlotManagerOpen,
+    isApiKeysOpen,
+    isHydrologyClimateOpen,
+    isEngineeringModalOpen,
+    isGrowthFinanceOpen,
+    viewMode,
+  });
+  nativeBackStateRef.current = {
+    isDefineTerrainOpen,
+    isPlotManagerOpen,
+    isApiKeysOpen,
+    isHydrologyClimateOpen,
+    isEngineeringModalOpen,
+    isGrowthFinanceOpen,
+    viewMode,
+  };
+
+  useEffect(() => {
+    return initNativeAppShell({
+      handleBackAction: () => {
+        const s = nativeBackStateRef.current;
+        if (s.isGrowthFinanceOpen) {
+          setIsGrowthFinanceOpen(false);
+          return true;
+        }
+        if (s.isEngineeringModalOpen) {
+          setIsEngineeringModalOpen(false);
+          return true;
+        }
+        if (s.isHydrologyClimateOpen) {
+          setIsHydrologyClimateOpen(false);
+          return true;
+        }
+        if (s.isPlotManagerOpen) {
+          setIsPlotManagerOpen(false);
+          return true;
+        }
+        if (s.isApiKeysOpen) {
+          setIsApiKeysOpen(false);
+          return true;
+        }
+        if (s.isDefineTerrainOpen) {
+          setIsDefineTerrainOpen(false);
+          return true;
+        }
+        if (s.viewMode !== '2d') {
+          setViewMode('2d');
+          return true;
+        }
+        return false;
+      },
+      onHintMinimize: (msg) => {
+        setNativeBackHint(msg);
+        window.setTimeout(() => setNativeBackHint(null), 2100);
+      },
+    });
+  }, []);
 
   // Listeners de estado de conexión (Offline/Online) e instalación PWA
   useEffect(() => {
@@ -1053,13 +1117,7 @@ export function App() {
 
   const handleDownloadSampleXyz = useCallback(() => {
     const content = generateSampleLidarXyzForPlot(effectiveLocalPoints, frame);
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'muestra-lidar-lote.xyz';
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile('muestra-lidar-lote.xyz', content, 'text/plain;charset=utf-8');
   }, [effectiveLocalPoints, frame]);
 
   // Handlers de Calibración Real de Campo (IDW p=2 por vértices y puntos internos)
@@ -1812,13 +1870,11 @@ export function App() {
       },
     };
 
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${slugifyFilename(plotName)}-config.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(
+      `${slugifyFilename(plotName)}-config.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8',
+    );
 
     setIoFeedback({
       kind: 'success',
@@ -2219,6 +2275,9 @@ export function App() {
   const handleExportPdfReport = useCallback(async () => {
     setIsExportingPdf(true);
     try {
+      const { downloadTechnicalPdf, rasterizeSvgElementToPng } = await import(
+        './export/pdfReportExporter'
+      );
       const svgEl = svg2dGetterRef.current?.() ?? null;
       const plan2dPng = await rasterizeSvgElementToPng(svgEl, 1400, 960);
       const scene3dPng = scene3dCaptureRef.current?.() ?? null;
@@ -2266,13 +2325,11 @@ export function App() {
         vertexIds: vertices.map((v) => v.id),
       },
     );
-    const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${slugifyFilename(plotName)}.kml`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(
+      `${slugifyFilename(plotName)}.kml`,
+      kml,
+      'application/vnd.google-earth.kml+xml;charset=utf-8',
+    );
     setIoFeedback({
       kind: 'success',
       message: `Archivo KML exportado: ${slugifyFilename(plotName)}.kml`,
@@ -2286,13 +2343,11 @@ export function App() {
       irrigationDesign,
       structuralEngineering,
     );
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${slugifyFilename(plotName)}-replanteo.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(
+      `${slugifyFilename(plotName)}-replanteo.csv`,
+      csv,
+      'text/csv;charset=utf-8',
+    );
     setIoFeedback({
       kind: 'success',
       message: `Tabla de replanteo exportada: ${slugifyFilename(plotName)}-replanteo.csv`,
@@ -2313,13 +2368,11 @@ export function App() {
       recommendedPruningMonth: canopyAudit.recommendedPruningMonth,
     });
     const ics = buildIcsCalendar(tasks, plotName);
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `calendario-${activeGrowthCropId}.ics`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(
+      `calendario-${activeGrowthCropId}.ics`,
+      ics,
+      'text/calendar;charset=utf-8',
+    );
     setIoFeedback({
       kind: 'success',
       message: `Calendario exportado: calendario-${activeGrowthCropId}.ics`,
@@ -2453,18 +2506,26 @@ export function App() {
 
       {viewMode === 'ar' ? (
         <main className="min-h-0 flex-1">
-          <ArFieldView
-            plotName={plotName}
-            vertices={vertices}
-            metrics={metrics}
-            frame={frame}
-            plantingLayout={plantingLayout}
-            structure={structure}
-            slopeConfig={resolvedSlopeConfig}
-            fieldProgress={fieldProgress}
-            onSetFieldWorkStatus={(id, status) => handleSetFieldWorkStatus(id, status)}
-            onExitArView={() => setViewMode('split')}
-          />
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center bg-[#111312] text-xs font-medium text-[#ECEEEB]">
+                Iniciando módulo AR...
+              </div>
+            }
+          >
+            <ArFieldView
+              plotName={plotName}
+              vertices={vertices}
+              metrics={metrics}
+              frame={frame}
+              plantingLayout={plantingLayout}
+              structure={structure}
+              slopeConfig={resolvedSlopeConfig}
+              fieldProgress={fieldProgress}
+              onSetFieldWorkStatus={(id, status) => handleSetFieldWorkStatus(id, status)}
+              onExitArView={() => setViewMode('split')}
+            />
+          </Suspense>
         </main>
       ) : viewMode === 'staking' ? (
         <main className="min-h-0 flex-1 print:block">
@@ -3015,6 +3076,11 @@ export function App() {
         plantingDateIso={plantingDateIso}
         onChangePlantingDateIso={setPlantingDateIso}
       />
+      {nativeBackHint && (
+        <div className="ui-floating fixed bottom-6 left-1/2 z-[2000] -translate-x-1/2 rounded-md px-3 py-1.5 text-xs font-medium">
+          {nativeBackHint}
+        </div>
+      )}
     </div>
   );
 }

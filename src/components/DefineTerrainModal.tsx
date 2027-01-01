@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { saveOrShareFile, startNativePositionWatch } from '../mobile';
 import {
   AlertTriangle,
   ArrowDown,
@@ -154,7 +155,7 @@ export function DefineTerrainModal({
   const [gpsSecondsLeft, setGpsSecondsLeft] = useState(5.0);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [gpsPointLabel, setGpsPointLabel] = useState('');
-  const watchIdRef = useRef<number | null>(null);
+  const stopWatchRef = useRef<(() => void) | null>(null);
   const timerRef = useRef<number | null>(null);
 
   // Tab 4: Importar/Exportar GeoJSON & KML
@@ -179,8 +180,9 @@ export function DefineTerrainModal({
   // Limpiar watchPosition si se cierra el modal
   useEffect(() => {
     return () => {
-      if (watchIdRef.current !== null && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
+      if (stopWatchRef.current) {
+        stopWatchRef.current();
+        stopWatchRef.current = null;
       }
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
@@ -268,9 +270,9 @@ export function DefineTerrainModal({
   };
 
   const stopGpsSampling = () => {
-    if (watchIdRef.current !== null && navigator.geolocation) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
+    if (stopWatchRef.current) {
+      stopWatchRef.current();
+      stopWatchRef.current = null;
     }
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
@@ -279,11 +281,6 @@ export function DefineTerrainModal({
   };
 
   const handleStartGpsCapture = () => {
-    if (!navigator.geolocation) {
-      setGpsStatus('error');
-      setGpsError('Tu navegador no soporta geolocalización (navigator.geolocation).');
-      return;
-    }
     stopGpsSampling();
     setGpsReadings([]);
     setGpsError(null);
@@ -304,12 +301,12 @@ export function DefineTerrainModal({
       }
     }, 100);
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
+    void startNativePositionWatch(
       (pos) => {
         const reading: GpsReading = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy ?? 15,
+          lat: pos.lat,
+          lng: pos.lng,
+          accuracy: pos.accuracy,
         };
         setGpsReadings((prev) => {
           const next = [...prev, reading];
@@ -321,17 +318,15 @@ export function DefineTerrainModal({
           return next;
         });
       },
-      (err) => {
+      (errMessage) => {
         stopGpsSampling();
         setGpsStatus('error');
-        setGpsError(
-          err.code === 1
-            ? 'Permiso de ubicación denegado. Activa el GPS en el navegador.'
-            : 'No se pudo obtener señal GPS. Intenta al aire libre.',
-        );
+        setGpsError(errMessage);
       },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 },
-    );
+      { enableHighAccuracy: true, timeout: 10000 },
+    ).then((stopper) => {
+      stopWatchRef.current = stopper;
+    });
   };
 
   const handleAddCapturedGpsVertex = () => {
@@ -388,13 +383,7 @@ export function DefineTerrainModal({
         totalPosts: totalPostsCount,
       },
     );
-    const blob = new Blob([text], { type: 'application/geo+json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'terreno-agro-3d.geojson';
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile('terreno-agro-3d.geojson', text, 'application/geo+json;charset=utf-8');
   };
 
   const handleDownloadKml = () => {
@@ -402,13 +391,11 @@ export function DefineTerrainModal({
       currentVertices.map((v) => v.gps),
       { name: plotName || currentPlotName, areaM2: currentAreaM2 },
     );
-    const blob = new Blob([text], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'terreno-agro-3d.kml';
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveOrShareFile(
+      'terreno-agro-3d.kml',
+      text,
+      'application/vnd.google-earth.kml+xml;charset=utf-8',
+    );
   };
 
   const handleApplyCurrentDrafts = () => {
