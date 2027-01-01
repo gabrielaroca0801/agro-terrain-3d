@@ -30,6 +30,7 @@ import {
 } from '../geo';
 import type { CropProfile, PlantNode, PlantingConfig, PlantingLayoutResult } from '../layout';
 import type { StructureConfig, TrellisStructureSummary } from '../structure';
+import { useI18n } from '../i18n';
 import { PlantLayoutPanel } from './PlantLayoutPanel';
 import { RealismPanel } from './RealismPanel';
 import { StructurePanel } from './StructurePanel';
@@ -155,6 +156,7 @@ export function ControlSidebar({
   onToggleSunPlaying,
   isTapeCalibrated,
 }: ControlSidebarProps) {
+  const { t } = useI18n();
   const [coordTab, setCoordTab] = useState<CoordTab>('local');
   const [edgeDrafts, setEdgeDrafts] = useState<string[]>(() =>
     metrics.edges.map((e) => e.length.toFixed(2)),
@@ -214,7 +216,7 @@ export function ControlSidebar({
             }`}
           >
             <Mountain className="h-3.5 w-3.5 text-emerald-700" />
-            <span>Realismo</span>
+            <span>{t('tabRealism')}</span>
           </button>
 
           <button
@@ -227,7 +229,7 @@ export function ControlSidebar({
             }`}
           >
             <Construction className="h-3.5 w-3.5 text-amber-800" />
-            <span>Postes ({structure.stats.totalPosts})</span>
+            <span>{t('tabPosts')} ({structure.stats.totalPosts})</span>
           </button>
 
           <button
@@ -240,7 +242,7 @@ export function ControlSidebar({
             }`}
           >
             <Sprout className="h-3.5 w-3.5 text-emerald-700" />
-            <span>Siembra ({plantingLayout.stats.activeCount})</span>
+            <span>{t('tabPlanting')} ({plantingLayout.stats.activeCount})</span>
           </button>
 
           <button
@@ -253,7 +255,7 @@ export function ControlSidebar({
             }`}
           >
             <MapPin className="h-3.5 w-3.5 text-teal-700" />
-            <span>Lote ({metrics.areaM2.toFixed(0)}m²)</span>
+            <span>{t('tabPlot')} ({metrics.areaM2.toFixed(0)}m²)</span>
           </button>
         </div>
       </div>
@@ -321,7 +323,7 @@ export function ControlSidebar({
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-800"
               >
                 <Pentagon className="h-3.5 w-3.5" />
-                <span>Definir Terreno ({vertices.length} pts)</span>
+                <span>{t('defineTerrain')} ({vertices.length} pts)</span>
               </button>
               {!isSotaraExample && (
                 <button

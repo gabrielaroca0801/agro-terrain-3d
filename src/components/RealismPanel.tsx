@@ -31,6 +31,7 @@ import {
   type TerrainSlopeConfig,
   type TriangulationInput,
 } from '../geo';
+import { useI18n } from '../i18n';
 
 interface RealismPanelProps {
   // 1. Pendiente, DEM Open-Meteo y erosión
@@ -114,6 +115,7 @@ export function RealismPanel({
   isTapeCalibrated,
   onApplyCalibration,
 }: RealismPanelProps) {
+  const { t } = useI18n();
   const [diagChoice, setDiagChoice] = useState<DiagonalChoice>('P1-P3');
   const [calDraft, setCalDraft] = useState({
     s12: metrics.edges[0]?.length.toFixed(2) ?? '23.68',
@@ -166,7 +168,7 @@ export function RealismPanel({
           <div className="flex items-center gap-1.5">
             <Mountain className="h-4 w-4 text-emerald-700" />
             <h2 className="text-xs font-bold tracking-wider text-slate-700 uppercase">
-              Topografía y Pendiente
+              {t('topoHeader')}
             </h2>
           </div>
           <span className="font-mono-tabular rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-900">
@@ -187,7 +189,7 @@ export function RealismPanel({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Pendiente Manual
+            {t('manualSlope')}
           </button>
           <button
             type="button"
@@ -205,7 +207,7 @@ export function RealismPanel({
             }`}
           >
             <Satellite className="h-3 w-3" />
-            <span>Relieve Satelital (DEM)</span>
+            <span>{t('demSlope')}</span>
           </button>
         </div>
 
@@ -433,7 +435,7 @@ export function RealismPanel({
           <div className="flex items-center gap-1.5">
             <Trees className="h-4 w-4 text-emerald-700" />
             <h2 className="text-xs font-bold tracking-wider text-slate-700 uppercase">
-              Obstáculos Reales ({obstacles.length})
+              {t('obstaclesHeader')} ({obstacles.length})
             </h2>
           </div>
           {(excludedPlantsCount > 0 || adjustedPostsCount > 0) && (
@@ -547,7 +549,7 @@ export function RealismPanel({
           <div className="flex items-center gap-1.5">
             <Sun className="h-4 w-4 text-amber-600" />
             <h2 className="text-xs font-bold tracking-wider text-amber-950 uppercase">
-              Simulador Solar (2.19° N)
+              {t('solarHeader')}
             </h2>
           </div>
           <button
@@ -648,7 +650,7 @@ export function RealismPanel({
           <div className="flex items-center gap-1.5">
             <Ruler className="h-4 w-4 text-teal-800" />
             <h2 className="text-xs font-bold tracking-wider text-teal-950 uppercase">
-              Calibración Cinta Métrica
+              {t('tapeCalHeader')}
             </h2>
           </div>
           {isTapeCalibrated && (

@@ -6,6 +6,7 @@ import {
   type StructureConfig,
   type TrellisStructureSummary,
 } from '../structure';
+import { useI18n } from '../i18n';
 
 interface StructurePanelProps {
   config: StructureConfig;
@@ -29,6 +30,7 @@ export function StructurePanel({
   onSelectPost,
   onChangeConfig,
 }: StructurePanelProps) {
+  const { t } = useI18n();
   const { stats, alerts, posts } = structure;
   const selectedPost = posts.find((p) => p.id === selectedPostId) ?? null;
 
@@ -85,7 +87,7 @@ export function StructurePanel({
       <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-xs font-bold tracking-wider text-slate-500 uppercase">
-            Resumen Estructural
+            {t('structureSummaryHeader')}
           </h2>
           <span className="font-mono-tabular rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
             Poste {(config.canopyHeightM + config.embedDepthM).toFixed(2)} m total
@@ -152,7 +154,7 @@ export function StructurePanel({
         <div className="mb-3 flex items-center gap-1.5">
           <Construction className="h-4 w-4 text-amber-800" />
           <h2 className="text-xs font-bold tracking-wider text-slate-700 uppercase">
-            Postes y Geometría del Techo
+            {t('postsGeoHeader')}
           </h2>
         </div>
 
@@ -266,7 +268,7 @@ export function StructurePanel({
         <div className="mb-2.5 flex items-center gap-1.5">
           <Weight className="h-4 w-4 text-emerald-700" />
           <h2 className="text-xs font-bold tracking-wider text-slate-700 uppercase">
-            Simulación de Carga (Fruta Mojada)
+            {t('loadSimHeader')}
           </h2>
         </div>
 

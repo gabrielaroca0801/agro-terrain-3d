@@ -6,13 +6,18 @@ import {
   Compass,
   Construction,
   Download,
+  FolderKanban,
+  Globe,
   Grid,
   Map,
   Pentagon,
   RotateCcw,
+  Smartphone,
   Sparkles,
   Sprout,
+  WifiOff,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 export type SnapStepM = 0 | 0.1 | 0.5 | 1;
 export type ViewMode = '2d' | 'split' | '3d' | 'staking';
@@ -21,6 +26,11 @@ interface HeaderBarProps {
   plotName: string;
   vertexCount: number;
   isSotaraExample: boolean;
+  savedPlotsCount: number;
+  isOffline: boolean;
+  canInstallPwa: boolean;
+  onInstallPwa: () => void;
+  onOpenPlotManager: () => void;
   onOpenDefineTerrain: () => void;
   onLoadSotaraExample: () => void;
   viewMode: ViewMode;
@@ -47,6 +57,11 @@ export function HeaderBar({
   plotName,
   vertexCount,
   isSotaraExample,
+  savedPlotsCount,
+  isOffline,
+  canInstallPwa,
+  onInstallPwa,
+  onOpenPlotManager,
   onOpenDefineTerrain,
   onLoadSotaraExample,
   viewMode,
@@ -64,6 +79,7 @@ export function HeaderBar({
   onResetAll,
   onExportJson,
 }: HeaderBarProps) {
+  const { lang, setLang, t } = useI18n();
   const show2dToggles = viewMode === '2d' || viewMode === 'split';
 
   return (
@@ -76,11 +92,17 @@ export function HeaderBar({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-sm font-bold tracking-tight text-slate-900 sm:text-base">
-              Agro Terrain 3D
+              {t('appTitle')}
             </h1>
             <span className="hidden rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200 sm:inline">
-              {vertexCount} vértices · Turf.js
+              {vertexCount} {t('verticesLabel')} · Turf.js
             </span>
+            {isOffline && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-bold text-amber-900 ring-1 ring-amber-300">
+                <WifiOff className="h-3 w-3" />
+                <span>{t('offlineMode')}</span>
+              </span>
+            )}
           </div>
           <p className="max-w-[260px] truncate text-xs text-slate-500">{plotName}</p>
         </div>
@@ -90,10 +112,10 @@ export function HeaderBar({
       <div className="flex flex-wrap items-center rounded-xl bg-slate-100 p-1 ring-1 ring-slate-200/80">
         {(
           [
-            { id: '2d', label: 'Plano 2D', icon: Map },
-            { id: 'split', label: '2D + 3D', icon: Columns2 },
-            { id: '3d', label: 'Vista 3D', icon: Box },
-            { id: 'staking', label: 'Replanteo y Materiales', icon: ClipboardList },
+            { id: '2d', label: t('view2d'), icon: Map },
+            { id: 'split', label: t('viewSplit'), icon: Columns2 },
+            { id: '3d', label: t('view3d'), icon: Box },
+            { id: 'staking', label: t('viewStaking'), icon: ClipboardList },
           ] as const
         ).map(({ id, label, icon: Icon }) => {
           const active = viewMode === id;
@@ -193,11 +215,23 @@ export function HeaderBar({
 
         <button
           type="button"
+          onClick={onOpenPlotManager}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-950 transition hover:bg-emerald-100"
+        >
+          <FolderKanban className="h-3.5 w-3.5 text-emerald-700" />
+          <span>{t('myPlots')}</span>
+          <span className="font-mono-tabular rounded-full bg-emerald-700 px-1.5 py-0.2 text-[10px] font-bold text-white">
+            {savedPlotsCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenDefineTerrain}
           className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-800"
         >
           <Pentagon className="h-3.5 w-3.5" />
-          <span>Definir Terreno</span>
+          <span>{t('defineTerrain')}</span>
         </button>
 
         {!isSotaraExample && (
@@ -208,7 +242,18 @@ export function HeaderBar({
             className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Ejemplo Sotará</span>
+            <span className="hidden lg:inline">{t('sotaraExample')}</span>
+          </button>
+        )}
+
+        {canInstallPwa && (
+          <button
+            type="button"
+            onClick={onInstallPwa}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-slate-800"
+          >
+            <Smartphone className="h-3.5 w-3.5" />
+            <span>{t('installApp')}</span>
           </button>
         )}
 
@@ -219,7 +264,7 @@ export function HeaderBar({
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
         >
           <Download className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">JSON</span>
+          <span className="hidden xl:inline">JSON</span>
         </button>
 
         <button
@@ -229,8 +274,31 @@ export function HeaderBar({
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">Reiniciar</span>
+          <span className="hidden xl:inline">{t('reset')}</span>
         </button>
+
+        {/* Selector de idioma ES / EN */}
+        <div
+          className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-extrabold"
+          role="group"
+          aria-label="Language switcher"
+        >
+          <Globe className="mx-1 h-3 w-3 text-slate-500" />
+          {(['es', 'en'] as const).map((code) => (
+            <button
+              key={code}
+              type="button"
+              onClick={() => setLang(code)}
+              className={`rounded-md px-1.5 py-0.5 uppercase transition ${
+                lang === code
+                  ? 'bg-emerald-700 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {code}
+            </button>
+          ))}
+        </div>
       </div>
     </header>
   );

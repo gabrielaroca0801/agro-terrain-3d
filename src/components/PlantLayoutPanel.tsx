@@ -24,6 +24,7 @@ import {
   type PlantingLayoutResult,
   type SupportSystemType,
 } from '../layout';
+import { useI18n } from '../i18n';
 
 interface PlantLayoutPanelProps {
   config: PlantingConfig;
@@ -74,6 +75,7 @@ export function PlantLayoutPanel({
   onResetPlantOverride,
   onResetAllOverrides,
 }: PlantLayoutPanelProps) {
+  const { t } = useI18n();
   const { stats, resolved } = layout;
   const hasManualEdits = stats.disabledCount > 0 || stats.movedCount > 0;
   const allCrops = [...BUILTIN_CROP_CATALOG, ...customCrops];
@@ -179,7 +181,7 @@ export function PlantLayoutPanel({
           <div className="flex items-center gap-1.5">
             <Sprout className="h-4 w-4 text-emerald-700" />
             <h2 className="text-xs font-bold tracking-wider text-emerald-950 uppercase">
-              Catálogo de Cultivos
+              {t('cropCatalogHeader')}
             </h2>
           </div>
           <button
@@ -188,7 +190,7 @@ export function PlantLayoutPanel({
             className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[10.5px] font-bold text-emerald-900 hover:bg-emerald-100"
           >
             <Plus className="h-3 w-3" />
-            <span>{showCustomCropForm ? 'Cerrar' : 'Crear propio'}</span>
+            <span>{showCustomCropForm ? '×' : t('createCustomCrop')}</span>
           </button>
         </div>
 
@@ -384,7 +386,7 @@ export function PlantLayoutPanel({
         <div className="mb-2.5 flex items-center gap-1.5">
           <Sparkles className="h-4 w-4 text-emerald-700" />
           <h2 className="text-xs font-bold tracking-wider text-slate-700 uppercase">
-            Preset de Densidad
+            {t('densityPresetHeader')}
           </h2>
         </div>
 

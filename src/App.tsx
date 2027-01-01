@@ -4,6 +4,7 @@ import {
   DefineTerrainModal,
   HeaderBar,
   PlotCanvas2D,
+  PlotManagerModal,
   SatelliteMap2D,
   StakingAndBomView,
   TrellisScene3D,
@@ -51,6 +52,22 @@ import {
   type StructureConfig,
 } from './structure';
 import { useAgroComputeWorker } from './workers/useAgroComputeWorker';
+import { useI18n } from './i18n';
+import {
+  buildDefaultSeedScenarios,
+  deleteStoredPlot,
+  getLastActivePlotId,
+  listStoredPlots,
+  saveStoredPlot,
+  setLastActivePlotId,
+  type PlotScenarioState,
+  type StoredPlotScenario,
+} from './storage/plotStore';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 interface SavedProjectConfig {
   schemaVersion: number;
@@ -135,6 +152,7 @@ function createObstacleRecord(
 }
 
 export function App() {
+  const { t } = useI18n();
   const initial = useMemo(() => createInitialGeoState(), []);
 
   // Estado geográfico universal de N vértices (3 a 100+ puntos)
@@ -147,6 +165,17 @@ export function App() {
   const [selectedVertexIndex, setSelectedVertexIndex] = useState<number | null>(null);
   const [isTapeCalibrated, setIsTapeCalibrated] = useState(false);
   const [isDefineTerrainOpen, setIsDefineTerrainOpen] = useState(false);
+
+  // Gestor de Lotes Offline (IndexedDB / localStorage) + Estado de red + PWA Install
+  const [storedPlots, setStoredPlots] = useState<StoredPlotScenario[]>([]);
+  const [activePlotId, setActivePlotId] = useState<string | null>(null);
+  const [isPlotManagerOpen, setIsPlotManagerOpen] = useState(false);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false,
+  );
+  const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(
+    null,
+  );
 
   // Estado de distribución agronómica y catálogo de cultivos
   const [plantingConfig, setPlantingConfig] = useState<PlantingConfig>(DEFAULT_PLANTING_CONFIG);
@@ -199,6 +228,86 @@ export function App() {
     }, 90);
     return () => window.clearInterval(timer);
   }, [isSunPlaying]);
+
+  // Listeners de estado de conexión (Offline/Online) e instalación PWA
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => setInstallPromptEvent(null);
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const applyScenarioState = useCallback((st: PlotScenarioState) => {
+    setPlotName(st.plotName);
+    setIsSotaraExample(st.isSotaraExample);
+    setVertexSeeds(st.vertexSeeds);
+    setFrame(st.frame);
+    setBaseLocalPoints(st.baseLocalPoints);
+    setP4SouthOffsetM(st.p4SouthOffsetM);
+    setPlantingConfig({ ...DEFAULT_PLANTING_CONFIG, ...st.plantingConfig });
+    setCustomCrops(Array.isArray(st.customCrops) ? st.customCrops : []);
+    setPlantOverrides(st.plantOverrides ?? {});
+    setStructureConfig({ ...DEFAULT_STRUCTURE_CONFIG, ...st.structureConfig });
+    setSlopeConfig(
+      st.slopeConfig ? { ...DEFAULT_SLOPE_CONFIG, ...st.slopeConfig } : DEFAULT_SLOPE_CONFIG,
+    );
+    setObstacles(Array.isArray(st.obstacles) ? st.obstacles : []);
+    setSolarConfig(
+      st.solarConfig ? { ...DEFAULT_SOLAR_CONFIG, ...st.solarConfig } : DEFAULT_SOLAR_CONFIG,
+    );
+    setIsTapeCalibrated(Boolean(st.isTapeCalibrated));
+    setSatAlignment(
+      st.satAlignment
+        ? { ...DEFAULT_SATELLITE_ALIGNMENT, ...st.satAlignment }
+        : DEFAULT_SATELLITE_ALIGNMENT,
+    );
+    setSelectedVertexIndex(null);
+    setSelectedPlantKey(null);
+    setSelectedPostId(null);
+    setDemError(null);
+  }, []);
+
+  // Inicialización del Gestor de Lotes en IndexedDB / localStorage
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let existing = await listStoredPlots();
+      if (existing.length === 0) {
+        const seeds = buildDefaultSeedScenarios();
+        for (const seed of seeds) {
+          existing = await saveStoredPlot(seed);
+        }
+      }
+      if (cancelled) return;
+      setStoredPlots(existing);
+      const lastId = getLastActivePlotId();
+      const matched = existing.find((p) => p.id === lastId) ?? existing[0] ?? null;
+      if (matched) {
+        setActivePlotId(matched.id);
+        setLastActivePlotId(matched.id);
+        if (lastId && matched.id === lastId && matched.id !== 'seed-lote-casa-maracuya') {
+          applyScenarioState(matched.state);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyScenarioState]);
 
   const rawGpsLocalPoints = useMemo(
     () => vertexSeeds.map((v) => gpsToLocal(v.gps, frame)),
@@ -707,12 +816,165 @@ export function App() {
     reader.readAsText(file);
   }, []);
 
+  const handleInstallPwa = useCallback(async () => {
+    if (!installPromptEvent) return;
+    try {
+      await installPromptEvent.prompt();
+      await installPromptEvent.userChoice;
+    } finally {
+      setInstallPromptEvent(null);
+    }
+  }, [installPromptEvent]);
+
+  const buildCurrentScenarioRecord = useCallback(
+    (id: string, name: string): StoredPlotScenario => ({
+      id,
+      name,
+      updatedAt: new Date().toISOString(),
+      meta: {
+        vertexCount: vertices.length,
+        areaM2: metrics.areaM2,
+        cropName: plantingConfig.cropName ?? 'Maracuyá',
+        activePlants: plantingLayout.stats.activeCount,
+        totalPosts: structure.stats.totalPosts,
+      },
+      state: {
+        plotName: name,
+        isSotaraExample,
+        vertexSeeds,
+        frame,
+        baseLocalPoints,
+        p4SouthOffsetM,
+        plantingConfig,
+        customCrops,
+        plantOverrides,
+        structureConfig,
+        slopeConfig,
+        obstacles,
+        solarConfig,
+        isTapeCalibrated,
+        satAlignment,
+      },
+    }),
+    [
+      baseLocalPoints,
+      customCrops,
+      frame,
+      isSotaraExample,
+      isTapeCalibrated,
+      metrics.areaM2,
+      obstacles,
+      p4SouthOffsetM,
+      plantOverrides,
+      plantingConfig,
+      plantingLayout.stats.activeCount,
+      satAlignment,
+      slopeConfig,
+      solarConfig,
+      structure.stats.totalPosts,
+      structureConfig,
+      vertexSeeds,
+      vertices.length,
+    ],
+  );
+
+  const handleSaveOverwritePlot = useCallback(async () => {
+    const id = activePlotId ?? `plot-${Date.now()}`;
+    const existing = storedPlots.find((p) => p.id === id);
+    const name = existing?.name ?? plotName;
+    const record = buildCurrentScenarioRecord(id, name);
+    const updated = await saveStoredPlot(record);
+    setStoredPlots(updated);
+    setActivePlotId(id);
+    setLastActivePlotId(id);
+    setPlotName(name);
+  }, [activePlotId, buildCurrentScenarioRecord, plotName, storedPlots]);
+
+  const handleSaveAsNewPlot = useCallback(
+    async (name: string) => {
+      const id = `plot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const record = buildCurrentScenarioRecord(id, name);
+      const updated = await saveStoredPlot(record);
+      setStoredPlots(updated);
+      setActivePlotId(id);
+      setLastActivePlotId(id);
+      setPlotName(name);
+    },
+    [buildCurrentScenarioRecord],
+  );
+
+  const handleOpenPlot = useCallback(
+    (scenario: StoredPlotScenario) => {
+      applyScenarioState(scenario.state);
+      setActivePlotId(scenario.id);
+      setLastActivePlotId(scenario.id);
+      setIoFeedback({ kind: 'success', message: `${t('pmLoadedToast')} (${scenario.name})` });
+    },
+    [applyScenarioState, t],
+  );
+
+  const handleDuplicatePlot = useCallback(async (scenario: StoredPlotScenario) => {
+    const copyName = `${scenario.name} (Copia)`;
+    const copy: StoredPlotScenario = {
+      ...scenario,
+      id: `plot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: copyName,
+      updatedAt: new Date().toISOString(),
+      state: {
+        ...scenario.state,
+        plotName: copyName,
+      },
+    };
+    const updated = await saveStoredPlot(copy);
+    setStoredPlots(updated);
+  }, []);
+
+  const handleRenamePlot = useCallback(
+    async (id: string, nextName: string) => {
+      const target = storedPlots.find((p) => p.id === id);
+      if (!target) return;
+      const renamed: StoredPlotScenario = {
+        ...target,
+        name: nextName,
+        updatedAt: new Date().toISOString(),
+        state: {
+          ...target.state,
+          plotName: nextName,
+        },
+      };
+      const updated = await saveStoredPlot(renamed);
+      setStoredPlots(updated);
+      if (id === activePlotId) {
+        setPlotName(nextName);
+      }
+    },
+    [activePlotId, storedPlots],
+  );
+
+  const handleDeletePlot = useCallback(
+    async (id: string) => {
+      const updated = await deleteStoredPlot(id);
+      setStoredPlots(updated);
+      if (activePlotId === id) {
+        const nextActive = updated[0]?.id ?? null;
+        setActivePlotId(nextActive);
+        setLastActivePlotId(nextActive);
+      }
+    },
+    [activePlotId],
+  );
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#f4f6f4] print:h-auto print:overflow-visible print:bg-white">
       <HeaderBar
         plotName={plotName}
         vertexCount={vertices.length}
         isSotaraExample={isSotaraExample}
+        savedPlotsCount={storedPlots.length}
+        isOffline={isOffline}
+        canInstallPwa={installPromptEvent !== null}
+        onInstallPwa={handleInstallPwa}
+        onOpenPlotManager={() => setIsPlotManagerOpen(true)}
         onOpenDefineTerrain={() => setIsDefineTerrainOpen(true)}
         onLoadSotaraExample={handleResetAll}
         viewMode={viewMode}
@@ -828,7 +1090,7 @@ export function App() {
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      Plano CAD (1m)
+                      {t('cadPlan')}
                     </button>
                     <button
                       type="button"
@@ -839,7 +1101,7 @@ export function App() {
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      Mapa Satelital
+                      {t('satelliteMap')}
                     </button>
                   </div>
 
@@ -935,6 +1197,19 @@ export function App() {
         totalPostsCount={structure.stats.totalPosts}
         onApplyTerrain={handleApplyCustomTerrain}
         onLoadSotaraExample={handleResetAll}
+      />
+      <PlotManagerModal
+        isOpen={isPlotManagerOpen}
+        onClose={() => setIsPlotManagerOpen(false)}
+        plots={storedPlots}
+        activePlotId={activePlotId}
+        currentPlotName={plotName}
+        onSaveOverwriteCurrent={handleSaveOverwritePlot}
+        onSaveAsNew={handleSaveAsNewPlot}
+        onOpenPlot={handleOpenPlot}
+        onDuplicatePlot={handleDuplicatePlot}
+        onRenamePlot={handleRenamePlot}
+        onDeletePlot={handleDeletePlot}
       />
     </div>
   );

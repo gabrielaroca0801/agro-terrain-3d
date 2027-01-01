@@ -43,6 +43,7 @@ import type {
   TrellisStructureSummary,
   WireSpan,
 } from '../structure';
+import { useI18n } from '../i18n';
 
 export type CameraMode3D = 'orbit' | 'walk';
 export type LodTier = 'high' | 'medium' | 'low';
@@ -1033,6 +1034,7 @@ export function TrellisScene3D({
   isComputingWorker = false,
   lastComputeMs = 0,
 }: TrellisScene3DProps) {
+  const { t } = useI18n();
   const [cameraMode, setCameraMode] = useState<CameraMode3D>('orbit');
   const [orbitPresetKey, setOrbitPresetKey] = useState('iso-0');
   const [showUnderground, setShowUnderground] = useState(false);
@@ -1352,7 +1354,7 @@ export function TrellisScene3D({
             }`}
           >
             <Orbit className="h-3.5 w-3.5" />
-            <span>Órbita 3D</span>
+            <span>{t('orbit3d')}</span>
           </button>
 
           <button
@@ -1365,7 +1367,7 @@ export function TrellisScene3D({
             }`}
           >
             <Footprints className="h-3.5 w-3.5" />
-            <span>Caminar surcos</span>
+            <span>{t('walkRows')}</span>
           </button>
 
           <div className="h-4 w-px bg-slate-200" />
@@ -1381,7 +1383,7 @@ export function TrellisScene3D({
             }`}
           >
             <Satellite className="h-3.5 w-3.5" />
-            <span>{satStatus === 'loading' ? 'Cargando...' : 'Textura Satelital'}</span>
+            <span>{satStatus === 'loading' ? t('loading') : t('satTexture')}</span>
           </button>
 
           <button
@@ -1395,7 +1397,7 @@ export function TrellisScene3D({
             }`}
           >
             <Eye className="h-3.5 w-3.5" />
-            <span>Enterrado</span>
+            <span>{t('buried')}</span>
           </button>
 
           <button
@@ -1405,7 +1407,7 @@ export function TrellisScene3D({
               showLabels ? 'bg-slate-200/80 text-slate-800' : 'text-slate-500 hover:bg-slate-100'
             }`}
           >
-            Etiquetas
+            {t('labels')}
           </button>
 
           <button
@@ -1419,7 +1421,7 @@ export function TrellisScene3D({
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            <span>Rendimiento</span>
+            <span>{t('performance')}</span>
           </button>
 
           <span className="inline-flex items-center gap-1 px-1.5 font-mono-tabular text-[11px] font-bold text-amber-800">

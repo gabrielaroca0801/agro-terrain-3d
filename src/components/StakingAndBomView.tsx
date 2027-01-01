@@ -35,6 +35,7 @@ import {
   type TrellisStructureSummary,
 } from '../structure';
 import { PrintablePlanSvg } from './PrintablePlanSvg';
+import { useI18n } from '../i18n';
 
 interface StakingAndBomViewProps {
   vertices: PlotVertex[];
@@ -59,6 +60,7 @@ export function StakingAndBomView({
   onLoadConfigJson,
   ioFeedback,
 }: StakingAndBomViewProps) {
+  const { t } = useI18n();
   const [filter, setFilter] = useState<StakingFilter>('all');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('id');
@@ -176,7 +178,7 @@ export function StakingAndBomView({
             <div className="flex items-center gap-2">
               <ClipboardList className="h-5 w-5 text-emerald-700 print:hidden" />
               <h2 className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
-                Replanteo de Campo y Lista de Materiales (BOM)
+                {t('stakingTitle')}
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
@@ -199,7 +201,7 @@ export function StakingAndBomView({
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
-              <span>Exportar CSV</span>
+              <span>{t('exportCsv')}</span>
             </button>
 
             <button
@@ -208,7 +210,7 @@ export function StakingAndBomView({
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-slate-800"
             >
               <Printer className="h-3.5 w-3.5" />
-              <span>Imprimir / PDF</span>
+              <span>{t('printPdf')}</span>
             </button>
 
             <button
@@ -218,7 +220,7 @@ export function StakingAndBomView({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Plano SVG</span>
+              <span>{t('svgPlan')}</span>
             </button>
 
             <div className="hidden h-5 w-px bg-slate-200 sm:block" />
@@ -229,7 +231,7 @@ export function StakingAndBomView({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <FileJson className="h-3.5 w-3.5 text-amber-700" />
-              <span>Guardar JSON</span>
+              <span>{t('saveJson')}</span>
             </button>
 
             <button
@@ -238,7 +240,7 @@ export function StakingAndBomView({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <Upload className="h-3.5 w-3.5 text-teal-700" />
-              <span>Cargar JSON</span>
+              <span>{t('loadJson')}</span>
             </button>
 
             <input
@@ -276,7 +278,7 @@ export function StakingAndBomView({
             <div className="flex items-center gap-2">
               <Package className="h-4 w-4 text-amber-800 print:hidden" />
               <h3 className="text-xs font-extrabold tracking-wider text-slate-700 uppercase">
-                Lista de Materiales (BOM en Tiempo Real)
+                {t('bomHeader')}
               </h3>
             </div>
             <span className="font-mono-tabular text-[11px] text-slate-500">
@@ -380,10 +382,10 @@ export function StakingAndBomView({
               <DollarSign className="h-4 w-4 text-emerald-700 print:hidden" />
               <div>
                 <h3 className="text-xs font-extrabold tracking-wider text-slate-700 uppercase">
-                  Estimador Económico del Montaje ({currency})
+                  {t('budgetHeader')} ({currency})
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Edita el precio unitario según cotización local para calcular el presupuesto total.
+                  {t('budgetSubtitle')}
                 </p>
               </div>
             </div>
@@ -425,11 +427,11 @@ export function StakingAndBomView({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-100/90 text-[10.5px] font-bold tracking-wide text-slate-600 uppercase">
-                  <th className="px-3 py-2">Concepto</th>
-                  <th className="px-2.5 py-2 text-right">Cant.</th>
-                  <th className="px-2.5 py-2 text-right">Precio Unitario ({currency})</th>
+                  <th className="px-3 py-2">{t('budgetConcept')}</th>
+                  <th className="px-2.5 py-2 text-right">{t('budgetQty')}</th>
+                  <th className="px-2.5 py-2 text-right">{t('budgetUnitPrice')} ({currency})</th>
                   <th className="bg-emerald-50/70 px-3 py-2 text-right text-emerald-950">
-                    Subtotal
+                    {t('budgetSubtotal')}
                   </th>
                 </tr>
               </thead>
@@ -468,7 +470,7 @@ export function StakingAndBomView({
               <tfoot>
                 <tr className="border-t-2 border-emerald-200 bg-emerald-50/70">
                   <td colSpan={3} className="px-3 py-2.5 text-right text-xs font-extrabold text-emerald-950 uppercase">
-                    Presupuesto Total Estimado
+                    {t('budgetTotal')}
                   </td>
                   <td className="font-mono-tabular whitespace-nowrap px-3 py-2.5 text-right text-base font-extrabold text-emerald-950">
                     {formatMoney(budget.totalCost)}
@@ -480,19 +482,19 @@ export function StakingAndBomView({
 
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
-              <span className="text-slate-500">Costo estimado / planta:</span>{' '}
+              <span className="text-slate-500">{t('budgetPerPlant')}</span>{' '}
               <strong className="font-mono-tabular text-slate-900">
                 {formatMoney(budget.costPerPlant)}
               </strong>
             </div>
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
-              <span className="text-slate-500">Costo estimado / m²:</span>{' '}
+              <span className="text-slate-500">{t('budgetPerM2')}</span>{' '}
               <strong className="font-mono-tabular text-slate-900">
                 {formatMoney(budget.costPerM2)}
               </strong>
             </div>
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
-              <span className="text-slate-500">Mano de obra estimada:</span>{' '}
+              <span className="text-slate-500">{t('budgetLabor')}</span>{' '}
               <strong className="font-mono-tabular text-slate-900">
                 {budget.estimatedLaborDays} jornales
               </strong>
@@ -537,7 +539,7 @@ export function StakingAndBomView({
           <div className="mb-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
               <h3 className="text-xs font-extrabold tracking-wider text-slate-700 uppercase">
-                Tabla Exacta de Replanteo en Campo ({filteredRows.length} elementos)
+                {t('stakingTableHeader')} ({filteredRows.length})
               </h3>
               <p className="mt-0.5 text-[11px] text-slate-500">
                 Usa dos piolas o decámetros amarrados a <strong>P1 (Foto 2)</strong> y{' '}
@@ -559,9 +561,9 @@ export function StakingAndBomView({
             <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
               {(
                 [
-                  { id: 'all', label: `Todo (${staking.rows.length})` },
-                  { id: 'posts', label: `Solo Postes (${staking.postCount})` },
-                  { id: 'plants', label: `Solo Plantas (${staking.plantCount})` },
+                  { id: 'all', label: `${t('filterAll')} (${staking.rows.length})` },
+                  { id: 'posts', label: `${t('filterPosts')} (${staking.postCount})` },
+                  { id: 'plants', label: `${t('filterPlants')} (${staking.plantCount})` },
                 ] as const
               ).map((tab) => (
                 <button
