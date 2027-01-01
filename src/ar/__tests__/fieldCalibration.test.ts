@@ -4,6 +4,7 @@ import {
   GpsDriftFilter,
   LowPassOrientationFilter,
   buildPolygonFromCapturedCorners,
+  checkNativeArCoreAvailability,
   computeCornerDeltaYFromPitch,
   computeGpsAutoAnchor,
   estimateGroundDistanceFromPitch,
@@ -131,8 +132,12 @@ describe('Suite AR Paso 2 — Clinómetro 1.60m, N Esquinas y Pre-posicionamient
     expect(farUser.warnings.length).toBe(2);
   });
 
-  it('trackingBridge suaviza orientación 3DoF, filtra deriva GPS < 1.5m y detecta ARCore nativo con seguridad', () => {
-    expect(isNativeArCoreAvailable()).toBe(false);
+  it('trackingBridge suaviza orientación 3DoF, filtra deriva GPS < 1.5m y detecta ARCore nativo con seguridad', async () => {
+    expect(await isNativeArCoreAvailable()).toBe(false);
+    const avail = await checkNativeArCoreAvailability();
+    expect(avail.available).toBe(false);
+    expect(avail.status).toBe('web');
+    expect(avail.isNative).toBe(false);
 
     const filter = new LowPassOrientationFilter(0.25);
     const first = filter.update(0.1, Math.PI / 2, 0);

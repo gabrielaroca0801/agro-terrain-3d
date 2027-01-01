@@ -4,6 +4,7 @@
  */
 
 import type { Vec3 } from './arMath';
+import { checkNativeArCoreAvailability } from './nativeArCore';
 
 export type ArTrackingBackend = 'arcore-native' | 'webxr' | 'sensors-gps' | 'simulator';
 
@@ -36,29 +37,13 @@ export interface ArTrackingSession {
   dispose(): void;
 }
 
-interface CapacitorArWindow {
-  Capacitor?: {
-    isNativePlatform?: () => boolean;
-    Plugins?: {
-      AgroArCore?: {
-        isSupported?: () => Promise<{ supported: boolean }>;
-      };
-    };
-  };
-}
-
 /**
- * Detector del plugin nativo ARCore en Capacitor (se instalará en Paso 3).
- * Retorna `false` de forma segura mientras el plugin nativo no esté presente.
+ * Detector real del plugin nativo ARCore en Capacitor Android.
+ * Consulta `checkNativeArCoreAvailability()` y retorna `false` de forma segura en web o dispositivos incompatibles.
  */
-export function isNativeArCoreAvailable(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const cap = (window as unknown as CapacitorArWindow).Capacitor;
-    return Boolean(cap?.isNativePlatform?.() && cap?.Plugins?.AgroArCore);
-  } catch {
-    return false;
-  }
+export async function isNativeArCoreAvailable(): Promise<boolean> {
+  const res = await checkNativeArCoreAvailability();
+  return res.available;
 }
 
 /**

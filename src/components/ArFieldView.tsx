@@ -40,6 +40,7 @@ import {
   ArStakingEngine,
   GpsDriftFilter,
   buildPolygonFromCapturedCorners,
+  checkNativeArCoreAvailability,
   clampCameraHeightMeters,
   computeAnchorFromTwoPoints,
   computeCornerDeltaYFromPitch,
@@ -49,7 +50,7 @@ import {
   flipAnchorMirrorSide,
   formatArDistance,
   getTrackingBackendStatusLabel,
-  isNativeArCoreAvailable,
+  launchNativeArCoreSession,
   loadCameraHeightMeters,
   projectCornerFromBearingAndDistance,
   reanchorAtKnownTarget,
@@ -115,7 +116,8 @@ interface CapabilityDiagnostics {
   navigatorXr: boolean;
   immersiveAr: 'checking' | 'yes' | 'no';
   getUserMedia: boolean;
-  nativeArCore: boolean;
+  nativeArCore: 'checking' | 'yes' | 'no';
+  nativeArCoreStatus: string;
 }
 
 function formatErrorExact(err: unknown): string {
@@ -145,8 +147,11 @@ export function ArFieldView({
     immersiveAr: 'checking',
     getUserMedia:
       typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia),
-    nativeArCore: isNativeArCoreAvailable(),
+    nativeArCore: 'checking',
+    nativeArCoreStatus: 'checking',
   }));
+  const [nativeArBusy, setNativeArBusy] = useState(false);
+  const [nativeArSummary, setNativeArSummary] = useState<string | null>(null);
 
   // Motor activo (null = pantalla de inicio) + separación estricta 2 modos ('setup' vs 'walk')
   const [activeMode, setActiveMode] = useState<ArEngineMode | null>(null);
@@ -236,22 +241,33 @@ export function ArFieldView({
     });
   }, []);
 
-  // Detectar soporte WebXR immersive-ar una sola vez al montar
+  // Detectar soporte WebXR immersive-ar y ARCore Nativo 6DoF una sola vez al montar
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        if (typeof navigator !== 'undefined' && navigator.xr?.isSessionSupported) {
-          const ok = await navigator.xr.isSessionSupported('immersive-ar');
-          if (!cancelled) {
-            setCaps((prev) => ({ ...prev, immersiveAr: ok ? 'yes' : 'no' }));
-          }
-        } else if (!cancelled) {
-          setCaps((prev) => ({ ...prev, immersiveAr: 'no' }));
+        const [xrOk, nativeRes] = await Promise.all([
+          typeof navigator !== 'undefined' && navigator.xr?.isSessionSupported
+            ? navigator.xr.isSessionSupported('immersive-ar').catch(() => false)
+            : Promise.resolve(false),
+          checkNativeArCoreAvailability(),
+        ]);
+        if (!cancelled) {
+          setCaps((prev) => ({
+            ...prev,
+            immersiveAr: xrOk ? 'yes' : 'no',
+            nativeArCore: nativeRes.available ? 'yes' : 'no',
+            nativeArCoreStatus: nativeRes.status,
+          }));
         }
       } catch {
         if (!cancelled) {
-          setCaps((prev) => ({ ...prev, immersiveAr: 'no' }));
+          setCaps((prev) => ({
+            ...prev,
+            immersiveAr: 'no',
+            nativeArCore: 'no',
+            nativeArCoreStatus: 'error',
+          }));
         }
       }
     })();
@@ -532,6 +548,127 @@ export function ArFieldView({
     }
     return engineRef.current;
   }, [cameraHeightMeters, pushLogStep]);
+
+  // MODO NATIVO (ANDROID CAPACITOR): Google ARCore 6DoF Anclado al Suelo
+  const handleLaunchNativeArCore = async (initialTab: 'align' | 'corners' = 'align') => {
+    setDiagError(null);
+    setCalError(null);
+    setNativeArSummary(null);
+    setNativeArBusy(true);
+    setDiagSteps(['Iniciando Google ARCore 6DoF nativo...']);
+
+    if (engineRef.current || mediaStreamRef.current) {
+      await stopAllHardware();
+      setActiveMode(null);
+    }
+
+    try {
+      const payload = {
+        plotName,
+        cameraHeightMeters,
+        initialTab,
+        targets: targets.map((t) => ({
+          id: t.id,
+          kind: t.kind,
+          localX: t.localX,
+          localZ: t.localZ,
+          terrainY: t.terrainY,
+          height: t.height,
+          label: t.label,
+          status: statusLookup[t.id] ?? 'pending',
+        })),
+        polygon: perimeter.map((p) => ({
+          id: p.id,
+          localX: p.localX,
+          localZ: p.localZ,
+          terrainY: p.terrainY,
+        })),
+        wires: wires.map((w) => ({
+          fromX: w.fromX,
+          fromZ: w.fromZ,
+          fromTerrainY: w.fromTerrainY,
+          fromRoofH: w.fromRoofH,
+          toX: w.toX,
+          toZ: w.toZ,
+          toTerrainY: w.toTerrainY,
+          toRoofH: w.toRoofH,
+          isPrimary: w.isPrimary,
+        })),
+      };
+
+      const result = await launchNativeArCoreSession(payload);
+      if (typeof result.cameraHeightMeters === 'number' && Number.isFinite(result.cameraHeightMeters)) {
+        const savedH = saveCameraHeightMeters(result.cameraHeightMeters);
+        setCameraHeightMeters(savedH);
+      }
+
+      const summaryParts: string[] = [];
+
+      // 1. Sincronizar todos los puntos marcados como done/marked en fieldProgressStore
+      const updatedMap = result.updatedStatuses ?? {};
+      const updatedEntries = Object.entries(updatedMap);
+      if (updatedEntries.length > 0) {
+        for (const [id, st] of updatedEntries) {
+          if (st === 'done' || st === 'marked' || st === 'pending') {
+            onSetFieldWorkStatus(id, st);
+          }
+        }
+        summaryParts.push(`${updatedEntries.length} puntos sincronizados en replanteo`);
+      }
+
+      // 2. Si el usuario escaneó N esquinas 3D en montaña, georreferenciar con GPS P1 + aplicar IDW
+      const rawCorners = result.capturedCorners ?? [];
+      if (rawCorners.length >= 3 && onApplyCapturedPolygon) {
+        let p1Gps = vertices[0]?.gps ?? { lat: 2.1929, lng: -76.6342 };
+        try {
+          const livePos = await getNativeCurrentPosition({ enableHighAccuracy: true, timeout: 6000 });
+          p1Gps = { lat: livePos.lat, lng: livePos.lng };
+        } catch {
+          // Mantener GPS del P1 actual del lote si no hay señal GPS
+        }
+
+        const mappedCorners: CapturedCorner[] = rawCorners.map((c, idx) => ({
+          id: `P${idx + 1}`,
+          index: typeof c.index === 'number' ? c.index : idx,
+          localXZ: { x: c.localX, z: c.localZ },
+          deltaY: c.deltaY,
+          source: 'arcore',
+        }));
+
+        const built = buildPolygonFromCapturedCorners(mappedCorners, {
+          fallbackP1Gps: p1Gps,
+          compassHeadingDeg: telemetry.headingDeg || frame.baselineAzimuthDeg || 90,
+        });
+
+        if (built.ok) {
+          onApplyCapturedPolygon(
+            built.vertexSeeds,
+            built.vertexElevationsM,
+            `${plotName} (ARCore ${built.vertexSeeds.length} esq.)`,
+          );
+          summaryParts.push(
+            `Lote 3D actualizado: ${built.vertexSeeds.length} esquinas · ${built.areaM2.toFixed(1)} m² · desnivel ${built.reliefM.toFixed(2)} m`,
+          );
+        } else {
+          setDiagError(built.error);
+        }
+      }
+
+      if (summaryParts.length > 0) {
+        const msg = summaryParts.join(' · ');
+        setNativeArSummary(msg);
+        pushLogStep(`ARCore 6DoF OK: ${msg}`);
+      } else if (!result.cancelled) {
+        pushLogStep('Sesión ARCore 6DoF finalizada sin cambios pendientes.');
+      }
+    } catch (err) {
+      const exact = formatErrorExact(err);
+      setDiagError(exact);
+      pushLogStep(`ERROR ARCore Nativo: ${exact}`);
+    } finally {
+      setNativeArBusy(false);
+    }
+  };
 
   // MODO 1: WebXR ARCore
   const handleLaunchWebXr = async () => {
@@ -1232,7 +1369,59 @@ export function ArFieldView({
               </div>
             </div>
 
-            {caps.immersiveAr === 'no' && !caps.nativeArCore && (
+            {/* CTA Principal: Google ARCore 6DoF Nativo en Android compatible */}
+            {caps.nativeArCore === 'yes' && (
+              <div className="rounded-lg border border-[#3B8C57] bg-[#16281D] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2 w-2 rounded-full bg-[#3B8C57]" />
+                      <span className="font-data text-[10.5px] font-semibold uppercase tracking-wide text-[#8CD3A4]">
+                        ARCore 6DoF Nativo Disponible ({caps.nativeArCoreStatus})
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm font-semibold text-white">
+                      Iniciar Cámara ARCore 6DoF (Anclado al Suelo)
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#C7D6CC]">
+                      Rastreo nativo 6DoF: los postes y huecos se quedan quietos al caminar y permite escanear N esquinas 3D en montaña.
+                    </p>
+                  </div>
+                  <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+                    <button
+                      type="button"
+                      disabled={nativeArBusy}
+                      onClick={() => void handleLaunchNativeArCore('align')}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md border border-[#4EA96D] bg-[#1E5631] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#164225] disabled:opacity-60"
+                    >
+                      <Camera size={16} strokeWidth={1.7} />
+                      <span>{nativeArBusy ? 'Abriendo ARCore...' : 'Iniciar Cámara ARCore 6DoF (Anclado al Suelo)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={nativeArBusy}
+                      onClick={() => void handleLaunchNativeArCore('corners')}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-[#3B8C57] bg-[#1A2B20] px-3 py-2 text-xs font-medium text-[#D6E8DC] transition hover:bg-[#22392A] disabled:opacity-60"
+                    >
+                      <Mountain size={15} strokeWidth={1.65} />
+                      <span>Escanear N Esquinas 3D</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {nativeArSummary && (
+              <div className="flex items-start gap-2 rounded-md border border-[#3B8C57] bg-[#1A2B20] p-3 text-xs text-[#D6E8DC]">
+                <CheckCircle2 size={16} strokeWidth={1.7} className="mt-0.5 shrink-0 text-[#8CD3A4]" />
+                <div>
+                  <p className="font-semibold text-white">Sincronización ARCore 6DoF completada</p>
+                  <p className="font-data mt-0.5 text-[11px]">{nativeArSummary}</p>
+                </div>
+              </div>
+            )}
+
+            {caps.immersiveAr === 'no' && caps.nativeArCore === 'no' && (
               <div className="flex items-start gap-2 rounded-md border border-[#3C423D] bg-[#222623] p-3 text-xs text-[#ECEEEB]">
                 <ShieldAlert size={16} strokeWidth={1.65} className="mt-0.5 shrink-0 text-[#C97643]" />
                 <div>
@@ -1246,7 +1435,7 @@ export function ArFieldView({
               </div>
             )}
 
-            {/* 3 Modos de arranque */}
+            {/* Modos de respaldo / PC / WebXR */}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <button
                 type="button"
@@ -1254,7 +1443,7 @@ export function ArFieldView({
                 onClick={() => void handleLaunchWebXr()}
                 className="flex min-h-[120px] flex-col justify-between gap-2 rounded-lg border p-4 text-left transition"
                 style={
-                  caps.immersiveAr === 'yes'
+                  caps.immersiveAr === 'yes' && caps.nativeArCore !== 'yes'
                     ? { borderColor: '#3B8C57', backgroundColor: '#1A2B20', color: '#ECEEEB' }
                     : { borderColor: '#2C312D', backgroundColor: '#222623', color: '#ECEEEB' }
                 }
@@ -1266,9 +1455,9 @@ export function ArFieldView({
                   </span>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold">1. WebXR (ARCore)</p>
+                  <p className="text-sm font-semibold">WebXR (Navegador)</p>
                   <p className="mt-1 text-[11px] leading-snug text-[#9CA39B]">
-                    Hit-test y desplazamiento real al caminar en Android compatible con ARCore.
+                    Hit-test y desplazamiento real desde Chrome Android cuando usas la app web.
                   </p>
                 </div>
               </button>
@@ -1276,18 +1465,22 @@ export function ArFieldView({
               <button
                 type="button"
                 onClick={() => void handleLaunchCameraSensors()}
-                className="flex min-h-[120px] flex-col justify-between gap-2 rounded-lg border border-[#3B8C57] bg-[#1E5631] p-4 text-left text-white transition hover:bg-[#164225]"
+                className={`flex min-h-[120px] flex-col justify-between gap-2 rounded-lg border p-4 text-left transition ${
+                  caps.nativeArCore === 'yes'
+                    ? 'border-[#2C312D] bg-[#222623] text-[#ECEEEB] hover:border-[#3C423D]'
+                    : 'border-[#3B8C57] bg-[#1E5631] text-white hover:bg-[#164225]'
+                }`}
               >
                 <div className="flex items-center justify-between">
                   <Video size={18} strokeWidth={1.65} />
                   <span className="font-data rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-semibold">
-                    Recomendado
+                    {caps.nativeArCore === 'yes' ? 'Respaldo 3DoF' : 'Recomendado'}
                   </span>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold">2. Cámara Live + Sensores</p>
-                  <p className="mt-1 text-[11px] leading-snug text-white/85">
-                    Cámara trasera + clinómetro 1.60 m + GPS promediado y captura de N esquinas.
+                  <p className="text-sm font-semibold">Cámara Live + Sensores (3DoF + Clinómetro 1.60m)</p>
+                  <p className={`mt-1 text-[11px] leading-snug ${caps.nativeArCore === 'yes' ? 'text-[#9CA39B]' : 'text-white/85'}`}>
+                    Cámara trasera + clinómetro 1.60 m + GPS promediado y captura de N esquinas sin depender de ARCore.
                   </p>
                 </div>
               </button>
@@ -1304,7 +1497,7 @@ export function ArFieldView({
                   </span>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold">3. Simulador AR 1ª Persona</p>
+                  <p className="text-sm font-semibold">Simulador AR 1ª Persona</p>
                   <p className="mt-1 text-[11px] leading-snug text-[#9CA39B]">
                     Recorrido virtual a {cameraHeightMeters.toFixed(2)} m para validar pendientes y estacas sin salir.
                   </p>
@@ -1355,7 +1548,7 @@ export function ArFieldView({
               <div className="space-y-1 rounded-md border border-[#2C312D] bg-[#111312] p-2.5 font-data text-[10.5px] text-[#9CA39B]">
                 <p>
                   HTTPS: {caps.https ? 'OK' : 'NO'} · WebXR: {caps.immersiveAr} · ARCore Nativo:{' '}
-                  {caps.nativeArCore ? 'OK' : 'NO'} · Cámara: {caps.getUserMedia ? 'OK' : 'NO'}
+                  {caps.nativeArCore} ({caps.nativeArCoreStatus}) · Cámara: {caps.getUserMedia ? 'OK' : 'NO'}
                 </p>
                 <p className="text-[#ECEEEB]">{diagSteps.join(' → ')}</p>
               </div>
