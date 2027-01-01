@@ -1,7 +1,11 @@
 /**
- * Motor nativo WebXR de Three.js + Modo Simulador AR en 1ª persona (1.60 m).
- * NO usa @react-three/xr; opera directamente sobre THREE.WebGLRenderer.xr,
- * navigator.xr ('immersive-ar', 'hit-test', 'dom-overlay') y limpia todos los recursos WebGL al salir.
+ * Motor nativo Three.js para Replanteo AR con 3 modos independientes:
+ *   1. 'webxr'          — WebXR nativo ('immersive-ar', makeXRCompatible, optionalFeatures hit-test/dom-overlay/local-floor)
+ *   2. 'camera-sensors' — Cámara trasera real (getUserMedia <video>) + Giroscopio/Brújula (DeviceOrientationEvent)
+ *   3. 'simulator'      — Simulador AR en 1ª persona (1.60 m, WASD/Flechas/D-pad + arrastre táctil/mouse sin pointerLock)
+ *
+ * Garantiza un único WebGLRenderer sin fugas, limpieza estricta (session.end, setAnimationLoop(null),
+ * renderer.dispose, stream tracks stop) y telemetría de pasos + FPS en vivo.
  */
 
 import * as THREE from 'three';
@@ -17,7 +21,7 @@ import {
   type Vec3,
 } from './arMath';
 
-export type ArEngineMode = 'webxr' | 'simulator';
+export type ArEngineMode = 'webxr' | 'camera-sensors' | 'simulator';
 
 export interface ArWireSegment {
   fromX: number;
@@ -53,9 +57,17 @@ export interface ArSceneData {
 
 export interface ArFrameTelemetry {
   reticleValid: boolean;
+  reticleMode: 'hit-test' | 'fallback-2m' | 'simulator' | 'none';
   reticlePos: Vec3;
   cameraPos: Vec3;
   nearestGuide: NearestTargetGuide | null;
+  fps: number;
+  sensorActive: boolean;
+}
+
+export interface ArEngineCallbacks {
+  onTelemetry: (t: ArFrameTelemetry) => void;
+  onLog?: (step: string) => void;
 }
 
 function disposeObjectTree(root: THREE.Object3D): void {
@@ -118,6 +130,14 @@ function createFloatingLabelSprite(
   return sprite;
 }
 
+// Cuaterniones reutilizables para convertir DeviceOrientationEvent -> cámara Three.js (sin allocs por frame)
+const ZEE_AXIS = new THREE.Vector3(0, 0, 1);
+const Q_SCREEN_ADJUST = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -90° sobre X
+const Q_ORIENT_TMP = new THREE.Quaternion();
+const Q_HEADING_TMP = new THREE.Quaternion();
+const EULER_TMP = new THREE.Euler();
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
 export class ArStakingEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -126,7 +146,7 @@ export class ArStakingEngine {
   private mode: ArEngineMode = 'simulator';
   private disposed = false;
 
-  // Grupos principales de escena
+  // Grupos principales de escena (geometrías ligeras sin sombras pesadas)
   private simulatorEnvGroup = new THREE.Group();
   private reticleGroup = new THREE.Group();
   private reticleRingMat: THREE.MeshBasicMaterial;
@@ -142,10 +162,19 @@ export class ArStakingEngine {
   private xrHitTestSource: XRHitTestSource | null = null;
   private xrRefSpace: XRReferenceSpace | null = null;
   private onSessionEndCb: (() => void) | null = null;
+  private loggedFirstLoopFrame = false;
 
-  // Estado Simulador AR (1ª persona a 1.60 m)
+  // Estado Modo 2: Cámara Live + Sensores (Giroscopio / Brújula)
+  private sensorPos = new THREE.Vector3(0, 1.55, 0);
+  private sensorHeadingOffsetDeg = 0;
+  private hasDeviceOrientation = false;
+  private deviceEuler = { alpha: 0, beta: Math.PI / 2, gamma: 0 };
+  private manualSensorYaw = 0;
+  private manualSensorPitch = -0.15;
+
+  // Estado Modo 3: Simulador AR (1ª persona 1.60 m, sin pointerLock)
   private simPos = new THREE.Vector3(-1.2, 1.6, 2.2);
-  private simYaw = -Math.PI * 0.42; // Mirando ligeramente hacia +X/+Z
+  private simYaw = -Math.PI * 0.42;
   private simPitch = -0.34;
   private keysPressed = new Set<string>();
   private padInput = { forward: 0, strafe: 0 };
@@ -153,11 +182,17 @@ export class ArStakingEngine {
   private lastPointer = { x: 0, y: 0 };
   private lastFrameTime = performance.now();
 
+  // Conteo real de FPS
+  private fpsFrames = 0;
+  private fpsLastSample = performance.now();
+  private currentFps = 0;
+
   // Retícula y telemetría
   private reticleValid = false;
+  private reticleMode: ArFrameTelemetry['reticleMode'] = 'none';
   private reticlePos: Vec3 = { x: 0, y: 0, z: 0 };
   private lastTelemetryEmit = 0;
-  private onTelemetry: (t: ArFrameTelemetry) => void;
+  private callbacks: ArEngineCallbacks;
 
   // Datos actuales del lote
   private sceneData: ArSceneData = {
@@ -179,30 +214,39 @@ export class ArStakingEngine {
   private boundPointerDown: (e: PointerEvent) => void;
   private boundPointerMove: (e: PointerEvent) => void;
   private boundPointerUp: () => void;
+  private boundDeviceOrientation: (e: DeviceOrientationEvent) => void;
 
-  constructor(container: HTMLElement, onTelemetry: (t: ArFrameTelemetry) => void) {
+  constructor(container: HTMLElement, callbacks: ArEngineCallbacks) {
     this.container = container;
-    this.onTelemetry = onTelemetry;
+    this.callbacks = callbacks;
 
+    this.callbacks.onLog?.('Iniciando GL');
+
+    // Configuración WebGLRenderer estricta para máxima compatibilidad Android WebXR
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setClearColor(0x000000, 0);
     this.renderer.setSize(
       Math.max(1, container.clientWidth),
       Math.max(1, container.clientHeight),
     );
     this.renderer.xr.enabled = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = false;
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.background = 'transparent';
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.scene.background = null;
+
     this.camera = new THREE.PerspectiveCamera(
       68,
       Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
@@ -210,14 +254,14 @@ export class ArStakingEngine {
       120,
     );
 
-    // Iluminación limpia para postes fantasma y entorno simulador
-    const hemi = new THREE.HemisphereLight('#ffffff', '#6b7b63', 1.1);
+    // Iluminación ligera sin shadow maps
+    const hemi = new THREE.HemisphereLight('#ffffff', '#6b7b63', 1.15);
     this.scene.add(hemi);
-    const dir = new THREE.DirectionalLight('#fff8eb', 0.9);
+    const dir = new THREE.DirectionalLight('#fff8eb', 0.85);
     dir.position.set(12, 22, 10);
     this.scene.add(dir);
 
-    // 1. Entorno del Simulador AR (terreno de prueba con cuadrícula 1 m)
+    // 1. Entorno ligero del Simulador AR (oculto en WebXR y Cámara+Sensores)
     const groundGeo = new THREE.PlaneGeometry(80, 80);
     groundGeo.rotateX(-Math.PI / 2);
     const groundMat = new THREE.MeshStandardMaterial({
@@ -234,10 +278,11 @@ export class ArStakingEngine {
     gridMat.transparent = true;
     gridMat.opacity = 0.35;
     this.simulatorEnvGroup.add(grid);
+    this.simulatorEnvGroup.visible = false;
     this.scene.add(this.simulatorEnvGroup);
 
-    // 2. Retícula 3D en el suelo (rojo buscando superficie -> verde brillante cuando estable)
-    const retRingGeo = new THREE.RingGeometry(0.11, 0.16, 32);
+    // 2. Retícula 3D en el suelo
+    const retRingGeo = new THREE.RingGeometry(0.11, 0.16, 24);
     retRingGeo.rotateX(-Math.PI / 2);
     this.reticleRingMat = new THREE.MeshBasicMaterial({
       color: '#ef4444',
@@ -247,7 +292,7 @@ export class ArStakingEngine {
     });
     const retRing = new THREE.Mesh(retRingGeo, this.reticleRingMat);
 
-    const retDotGeo = new THREE.CircleGeometry(0.032, 16);
+    const retDotGeo = new THREE.CircleGeometry(0.032, 12);
     retDotGeo.rotateX(-Math.PI / 2);
     this.reticleDotMat = new THREE.MeshBasicMaterial({
       color: '#ef4444',
@@ -257,11 +302,11 @@ export class ArStakingEngine {
     retDot.position.y = 0.003;
 
     this.reticleGroup.add(retRing, retDot);
-    this.reticleGroup.position.set(0, 0.01, 0);
+    this.reticleGroup.position.set(0, 0.01, -2);
     this.scene.add(this.reticleGroup);
 
-    // 3. Halo pulsante cian/blanco para el punto más cercano (< 1.5 m) y anillo verde neón (< 15 cm)
-    const haloGeo = new THREE.RingGeometry(0.28, 0.35, 36);
+    // 3. Halo pulsante cian (< 1.5 m) y anillo verde neón (< 15 cm)
+    const haloGeo = new THREE.RingGeometry(0.28, 0.35, 24);
     haloGeo.rotateX(-Math.PI / 2);
     this.activeHaloMat = new THREE.MeshBasicMaterial({
       color: '#22d3ee',
@@ -273,7 +318,7 @@ export class ArStakingEngine {
     this.activeHaloMesh.visible = false;
     this.scene.add(this.activeHaloMesh);
 
-    const atHoleGeo = new THREE.RingGeometry(0.19, 0.28, 36);
+    const atHoleGeo = new THREE.RingGeometry(0.19, 0.28, 24);
     atHoleGeo.rotateX(-Math.PI / 2);
     const atHoleMat = new THREE.MeshBasicMaterial({
       color: '#39ff14',
@@ -288,7 +333,7 @@ export class ArStakingEngine {
     this.scene.add(this.pendingP1Group);
     this.scene.add(this.layoutGroup);
 
-    // Listeners para Modo Simulador (teclado WASD/Flechas y arrastre de cámara)
+    // Listeners directos táctil/mouse (NUNCA requestPointerLock) y teclado
     this.boundKeyDown = (e: KeyboardEvent) => {
       if (this.mode !== 'simulator') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -299,20 +344,40 @@ export class ArStakingEngine {
       this.keysPressed.delete(e.code);
     };
     this.boundPointerDown = (e: PointerEvent) => {
-      if (this.mode !== 'simulator') return;
+      if (this.mode !== 'simulator' && this.mode !== 'camera-sensors') return;
       this.isDragging = true;
       this.lastPointer = { x: e.clientX, y: e.clientY };
     };
     this.boundPointerMove = (e: PointerEvent) => {
-      if (this.mode !== 'simulator' || !this.isDragging) return;
+      if (!this.isDragging) return;
       const dx = e.clientX - this.lastPointer.x;
       const dy = e.clientY - this.lastPointer.y;
       this.lastPointer = { x: e.clientX, y: e.clientY };
-      this.simYaw -= dx * 0.0045;
-      this.simPitch = Math.max(-1.25, Math.min(0.65, this.simPitch - dy * 0.004));
+      if (this.mode === 'simulator') {
+        this.simYaw -= dx * 0.0045;
+        this.simPitch = Math.max(-1.25, Math.min(0.65, this.simPitch - dy * 0.004));
+      } else if (this.mode === 'camera-sensors') {
+        this.manualSensorYaw -= dx * 0.0045;
+        this.manualSensorPitch = Math.max(-1.1, Math.min(0.8, this.manualSensorPitch - dy * 0.004));
+      }
     };
     this.boundPointerUp = () => {
       this.isDragging = false;
+    };
+
+    this.boundDeviceOrientation = (e: DeviceOrientationEvent) => {
+      if (e.alpha === null && e.beta === null && e.gamma === null) return;
+      const deg = Math.PI / 180;
+      // En iOS Safari existe webkitCompassHeading; en Android usamos alpha estándar
+      const alphaDeg = typeof e.alpha === 'number' ? e.alpha : 0;
+      const betaDeg = typeof e.beta === 'number' ? e.beta : 90;
+      const gammaDeg = typeof e.gamma === 'number' ? e.gamma : 0;
+      this.deviceEuler = {
+        alpha: alphaDeg * deg,
+        beta: betaDeg * deg,
+        gamma: gammaDeg * deg,
+      };
+      this.hasDeviceOrientation = true;
     };
 
     window.addEventListener('keydown', this.boundKeyDown);
@@ -320,6 +385,7 @@ export class ArStakingEngine {
     this.renderer.domElement.addEventListener('pointerdown', this.boundPointerDown);
     window.addEventListener('pointermove', this.boundPointerMove);
     window.addEventListener('pointerup', this.boundPointerUp);
+    window.addEventListener('pointercancel', this.boundPointerUp);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -335,65 +401,66 @@ export class ArStakingEngine {
   }
 
   /**
-   * Inicia Modo Simulador AR (1ª persona a 1.60 m en PC o dispositivos sin ARCore).
-   */
-  public startSimulatorMode(): void {
-    this.mode = 'simulator';
-    this.simulatorEnvGroup.visible = true;
-    this.scene.background = new THREE.Color('#d9e8dc');
-    this.renderer.setClearColor('#d9e8dc', 1);
-    this.simPos.set(-1.5, 1.6, 2.0);
-    this.simYaw = -Math.PI * 0.44;
-    this.simPitch = -0.38;
-    this.lastFrameTime = performance.now();
-
-    this.renderer.setAnimationLoop((time, xrFrame) => {
-      this.renderFrame(time, xrFrame);
-    });
-  }
-
-  /**
-   * Inicia sesión real WebXR `immersive-ar` con `hit-test` y `dom-overlay`.
+   * MODO 1: WebXR nativo (`immersive-ar`) con secuencia estricta anti-congelamiento Android:
+   * makeXRCompatible -> requestSession (optionalFeatures) -> setReferenceSpaceType('local')
+   * -> setSession -> hitTest (try/catch con respaldo 2m) -> setAnimationLoop.
    */
   public async startWebXrSession(
     domOverlayRoot: HTMLElement,
     onEnded?: () => void,
   ): Promise<void> {
     if (!navigator.xr) {
-      throw new Error('Este navegador no expone navigator.xr (WebXR).');
-    }
-    const supported = await navigator.xr.isSessionSupported('immersive-ar');
-    if (!supported) {
-      throw new Error('Este dispositivo no soporta sesiones WebXR immersive-ar.');
+      throw new Error('NotSupportedError: navigator.xr no disponible en este navegador.');
     }
 
+    // 1. makeXRCompatible explícito antes de solicitar sesión
+    this.callbacks.onLog?.('makeXRCompatible');
+    const gl = this.renderer.getContext() as WebGLRenderingContext & {
+      makeXRCompatible?: () => Promise<void>;
+    };
+    if (typeof gl.makeXRCompatible === 'function') {
+      await gl.makeXRCompatible();
+    }
+
+    // 2. requestSession con hit-test y dom-overlay en optionalFeatures (nunca requiredFeatures estrictos)
+    this.callbacks.onLog?.('requestSession');
     const sessionInit: XRSessionInit & { domOverlay?: { root: HTMLElement } } = {
-      requiredFeatures: ['hit-test'],
-      optionalFeatures: ['dom-overlay', 'local-floor'],
+      optionalFeatures: ['hit-test', 'dom-overlay', 'local-floor'],
       domOverlay: { root: domOverlayRoot },
     };
-
     const session = await navigator.xr.requestSession('immersive-ar', sessionInit);
+
     this.mode = 'webxr';
     this.xrSession = session;
     this.onSessionEndCb = onEnded ?? null;
+    this.loggedFirstLoopFrame = false;
 
-    // Fondo 100% transparente para ver la cámara real debajo
+    // Fondo 100% transparente para mostrar la cámara real de Android
     this.simulatorEnvGroup.visible = false;
     this.scene.background = null;
-    this.renderer.setClearAlpha(0);
+    this.renderer.setClearColor(0x000000, 0);
 
+    // 3. ReferenceSpace 'local' (máxima compatibilidad en Android) + setSession
+    this.callbacks.onLog?.('setSession');
+    this.renderer.xr.setReferenceSpaceType('local');
     await this.renderer.xr.setSession(session);
 
+    // 4. hit-test independiente en try/catch (si falla o no existe, respaldo a 2 m frente a cámara)
+    this.callbacks.onLog?.('hitTest');
     try {
-      this.xrRefSpace = await session.requestReferenceSpace('local-floor');
-    } catch {
       this.xrRefSpace = await session.requestReferenceSpace('local');
-    }
-
-    const viewerSpace = await session.requestReferenceSpace('viewer');
-    if (session.requestHitTestSource) {
-      this.xrHitTestSource = (await session.requestHitTestSource({ space: viewerSpace })) ?? null;
+      const viewerSpace = await session.requestReferenceSpace('viewer');
+      if (session.requestHitTestSource) {
+        this.xrHitTestSource =
+          (await session.requestHitTestSource({ space: viewerSpace })) ?? null;
+      }
+      if (!this.xrHitTestSource) {
+        this.callbacks.onLog?.('hitTest no disponible -> respaldo 2m frente a cámara');
+      }
+    } catch (htErr) {
+      this.xrHitTestSource = null;
+      const msg = htErr instanceof Error ? htErr.message : String(htErr);
+      this.callbacks.onLog?.(`hitTest respaldo 2m (${msg})`);
     }
 
     session.addEventListener('end', () => {
@@ -401,9 +468,79 @@ export class ArStakingEngine {
       this.xrHitTestSource = null;
       this.xrRefSpace = null;
       this.xrSession = null;
+      this.renderer.setAnimationLoop(null);
+      this.callbacks.onLog?.('Sesión WebXR finalizada');
       this.onSessionEndCb?.();
     });
 
+    // 5. EXCLUSIVAMENTE setAnimationLoop durante WebXR
+    this.lastFrameTime = performance.now();
+    this.fpsLastSample = performance.now();
+    this.fpsFrames = 0;
+    this.renderer.setAnimationLoop((time, xrFrame) => {
+      this.renderFrame(time, xrFrame);
+    });
+  }
+
+  /**
+   * MODO 2: Cámara Live (<video> detrás) + Sensores de orientación (Giroscopio / Brújula).
+   * Funciona en cualquier celular Android/iPhone sin ARCore ni WebXR.
+   */
+  public startCameraSensorsMode(initialStandPos: Vec3 = { x: 0, y: 1.55, z: 0 }): void {
+    this.mode = 'camera-sensors';
+    this.loggedFirstLoopFrame = false;
+    this.simulatorEnvGroup.visible = false;
+    this.reticleGroup.visible = false;
+    this.scene.background = null;
+    this.renderer.setClearColor(0x000000, 0);
+
+    this.sensorPos.set(initialStandPos.x, initialStandPos.y, initialStandPos.z);
+    this.hasDeviceOrientation = false;
+    this.manualSensorYaw = 0;
+    this.manualSensorPitch = -0.15;
+
+    window.addEventListener('deviceorientation', this.boundDeviceOrientation, true);
+    this.callbacks.onLog?.('Sensores activos (Cámara Live)');
+
+    this.lastFrameTime = performance.now();
+    this.fpsLastSample = performance.now();
+    this.fpsFrames = 0;
+    this.renderer.setAnimationLoop((time, xrFrame) => {
+      this.renderFrame(time, xrFrame);
+    });
+  }
+
+  public setCameraSensorPosition(localX: number, localZ: number, terrainY = 0): void {
+    this.sensorPos.set(localX, terrainY + 1.55, localZ);
+  }
+
+  public stepCameraSensorPosition(dx: number, dz: number): void {
+    this.sensorPos.x += dx;
+    this.sensorPos.z += dz;
+  }
+
+  public setCameraSensorHeadingOffset(deg: number): void {
+    this.sensorHeadingOffsetDeg = deg;
+  }
+
+  /**
+   * MODO 3: Simulador AR en 1ª persona (1.60 m) fluido en PC y celular (sin pointerLock).
+   */
+  public startSimulatorMode(): void {
+    this.mode = 'simulator';
+    this.loggedFirstLoopFrame = false;
+    this.simulatorEnvGroup.visible = true;
+    this.reticleGroup.visible = true;
+    this.scene.background = new THREE.Color('#d9e8dc');
+    this.renderer.setClearColor('#d9e8dc', 1);
+    this.simPos.set(-1.5, 1.6, 2.0);
+    this.simYaw = -Math.PI * 0.44;
+    this.simPitch = -0.38;
+    this.lastFrameTime = performance.now();
+    this.fpsLastSample = performance.now();
+    this.fpsFrames = 0;
+
+    this.callbacks.onLog?.('Simulador AR iniciado');
     this.renderer.setAnimationLoop((time, xrFrame) => {
       this.renderFrame(time, xrFrame);
     });
@@ -414,10 +551,6 @@ export class ArStakingEngine {
     this.padInput.strafe = strafe;
   }
 
-  /**
-   * En el simulador, permite avanzar suavemente 4.5 m a lo largo de la dirección de la cámara
-   * (atajo ergonómico para probar calibración P1 -> P2 en 1 clic si se desea).
-   */
   public simulatorStepForward(meters = 4.5): void {
     if (this.mode !== 'simulator') return;
     const fx = -Math.sin(this.simYaw);
@@ -426,17 +559,14 @@ export class ArStakingEngine {
     this.simPos.z += fz * meters;
   }
 
-  /**
-   * Actualiza los datos de replanteo y reconstruye los aros, etiquetas y estructura fantasma 3D.
-   */
   public updateSceneData(next: ArSceneData): void {
     this.sceneData = next;
     this.rebuildPendingP1Marker();
     this.rebuildAnchoredLayout();
   }
 
-  public getCurrentReticle(): { valid: boolean; pos: Vec3 } {
-    return { valid: this.reticleValid, pos: { ...this.reticlePos } };
+  public getCurrentReticle(): { valid: boolean; pos: Vec3; mode: ArFrameTelemetry['reticleMode'] } {
+    return { valid: this.reticleValid, pos: { ...this.reticlePos }, mode: this.reticleMode };
   }
 
   private rebuildPendingP1Marker(): void {
@@ -446,14 +576,14 @@ export class ArStakingEngine {
     const p1 = this.sceneData.pendingP1Pos;
     if (!p1 || this.sceneData.anchor) return;
 
-    const pinGeo = new THREE.ConeGeometry(0.11, 0.36, 16);
+    const pinGeo = new THREE.ConeGeometry(0.11, 0.36, 12);
     const pinMat = new THREE.MeshStandardMaterial({ color: '#0f766e', emissive: '#065f46' });
     const pin = new THREE.Mesh(pinGeo, pinMat);
     pin.position.set(p1.x, p1.y + 0.18, p1.z);
     pin.rotation.x = Math.PI;
     this.pendingP1Group.add(pin);
 
-    const ringGeo = new THREE.RingGeometry(0.16, 0.24, 28);
+    const ringGeo = new THREE.RingGeometry(0.16, 0.24, 20);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({ color: '#14b8a6', side: THREE.DoubleSide });
     const ring = new THREE.Mesh(ringGeo, ringMat);
@@ -499,17 +629,17 @@ export class ArStakingEngine {
       this.layoutGroup.add(new THREE.LineSegments(pGeo, pMat));
     }
 
-    // 2. Aros de replanteo en el piso (plantas y postes a escala 1:1)
-    const plantRingGeo = new THREE.RingGeometry(0.18, 0.25, 28);
+    // 2. Aros ligeros de replanteo en el piso (bajos polígonos para 60 FPS en móvil)
+    const plantRingGeo = new THREE.RingGeometry(0.18, 0.25, 18);
     plantRingGeo.rotateX(-Math.PI / 2);
-    const plantDotGeo = new THREE.CircleGeometry(0.055, 16);
+    const plantDotGeo = new THREE.CircleGeometry(0.055, 10);
     plantDotGeo.rotateX(-Math.PI / 2);
 
     const postSquareGeo = new THREE.RingGeometry(0.125, 0.18, 4);
     postSquareGeo.rotateX(-Math.PI / 2);
     postSquareGeo.rotateY(Math.PI / 4);
 
-    const ghostPostGeo = new THREE.CylinderGeometry(0.055, 0.065, 1.0, 10);
+    const ghostPostGeo = new THREE.CylinderGeometry(0.055, 0.065, 1.0, 7);
 
     const visibleTargets = targets.filter((t) => {
       if (filter === 'posts' && t.kind !== 'post') return false;
@@ -519,8 +649,7 @@ export class ArStakingEngine {
       return true;
     });
 
-    // Etiquetas flotantes a 0.45 m del suelo (limitadas a máx. 110 para no saturar lotes enormes)
-    const showAllLabels = visibleTargets.length <= 110;
+    const showAllLabels = visibleTargets.length <= 100;
     const crossVerts: number[] = [];
 
     for (let i = 0; i < visibleTargets.length; i++) {
@@ -572,21 +701,19 @@ export class ArStakingEngine {
         sq.position.set(w.x, w.y + 0.016, w.z);
         this.layoutGroup.add(sq);
 
-        // Cruz central del hoyo del poste
         const c = 0.1;
         crossVerts.push(
           w.x - c, w.y + 0.022, w.z, w.x + c, w.y + 0.022, w.z,
           w.x, w.y + 0.022, w.z - c, w.x, w.y + 0.022, w.z + c,
         );
 
-        // Poste fantasma 3D a altura real (2.0–2.2 m)
         if (showGhostStructure) {
           const postH = Math.max(1.8, t.height || 2.1);
           const ghostMat = new THREE.MeshStandardMaterial({
             color: st === 'done' ? '#16a34a' : '#b45309',
             transparent: true,
             opacity: st === 'done' ? 0.25 : 0.44,
-            roughness: 0.7,
+            roughness: 0.75,
           });
           const postMesh = new THREE.Mesh(ghostPostGeo.clone(), ghostMat);
           postMesh.scale.set(1, postH, 1);
@@ -623,7 +750,7 @@ export class ArStakingEngine {
       this.layoutGroup.add(new THREE.LineSegments(cGeo, cMat));
     }
 
-    // 3. Cableado fantasma superior (emparrado completo en el aire)
+    // 3. Cableado fantasma superior (emparrado en el aire)
     if (showGhostStructure && wires.length > 0) {
       const primVerts: number[] = [];
       const secVerts: number[] = [];
@@ -660,7 +787,7 @@ export class ArStakingEngine {
       if (secVerts.length > 0) {
         const g2 = new THREE.BufferGeometry();
         g2.setAttribute('position', new THREE.Float32BufferAttribute(secVerts, 3));
-        const m2 = new THREE.LineBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.38 });
+        const m2 = new THREE.LineBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.36 });
         this.layoutGroup.add(new THREE.LineSegments(g2, m2));
       }
     }
@@ -669,46 +796,131 @@ export class ArStakingEngine {
   private renderFrame(time: number, xrFrame?: XRFrame): void {
     if (this.disposed) return;
 
-    const dt = Math.min(0.1, (time - this.lastFrameTime) / 1000);
+    // Cálculo real de FPS cada 500 ms
+    this.fpsFrames++;
+    if (time - this.fpsLastSample >= 500) {
+      this.currentFps = Math.round((this.fpsFrames * 1000) / Math.max(1, time - this.fpsLastSample));
+      this.fpsFrames = 0;
+      this.fpsLastSample = time;
+    }
+
+    if (!this.loggedFirstLoopFrame) {
+      this.loggedFirstLoopFrame = true;
+      this.callbacks.onLog?.('Loop activo');
+    }
+
+    const dt = Math.min(0.1, Math.max(0, (time - this.lastFrameTime) / 1000));
     this.lastFrameTime = time;
 
     let camPos: Vec3 = { x: 0, y: 1.6, z: 0 };
     let camForwardXZ = { x: 0, z: -1 };
 
-    if (this.mode === 'webxr' && xrFrame && this.xrRefSpace) {
-      // Actualizar retícula desde hit-test real de ARCore/WebXR
-      if (this.xrHitTestSource) {
-        const hitResults = xrFrame.getHitTestResults(this.xrHitTestSource);
-        if (hitResults.length > 0) {
-          const pose = hitResults[0].getPose(this.xrRefSpace);
-          if (pose) {
-            this.reticleValid = true;
-            this.reticlePos = {
-              x: pose.transform.position.x,
-              y: pose.transform.position.y,
-              z: pose.transform.position.z,
-            };
-            this.reticleGroup.visible = true;
-            this.reticleGroup.position.set(this.reticlePos.x, this.reticlePos.y + 0.008, this.reticlePos.z);
-            this.reticleRingMat.color.set('#22c55e');
-            this.reticleDotMat.color.set('#22c55e');
-          }
-        } else {
-          this.reticleValid = false;
-          this.reticleRingMat.color.set('#ef4444');
-          this.reticleDotMat.color.set('#ef4444');
-        }
-      }
-
+    if (this.mode === 'webxr') {
       const xrCam = this.renderer.xr.getCamera();
       const wp = new THREE.Vector3();
       const wd = new THREE.Vector3();
       xrCam.getWorldPosition(wp);
       xrCam.getWorldDirection(wd);
       camPos = { x: wp.x, y: wp.y, z: wp.z };
-      camForwardXZ = { x: wd.x, z: wd.z };
-    } else if (this.mode === 'simulator') {
-      // Movimiento humano en 1ª persona (WASD / Flechas / D-pad táctil)
+      const horizLen = Math.hypot(wd.x, wd.z) || 1;
+      camForwardXZ = { x: wd.x / horizLen, z: wd.z / horizLen };
+
+      let hitFound = false;
+      if (xrFrame && this.xrRefSpace && this.xrHitTestSource) {
+        try {
+          const hitResults = xrFrame.getHitTestResults(this.xrHitTestSource);
+          if (hitResults.length > 0) {
+            const pose = hitResults[0].getPose(this.xrRefSpace);
+            if (pose) {
+              hitFound = true;
+              this.reticleValid = true;
+              this.reticleMode = 'hit-test';
+              this.reticlePos = {
+                x: pose.transform.position.x,
+                y: pose.transform.position.y,
+                z: pose.transform.position.z,
+              };
+              this.reticleGroup.visible = true;
+              this.reticleGroup.position.set(
+                this.reticlePos.x,
+                this.reticlePos.y + 0.008,
+                this.reticlePos.z,
+              );
+              this.reticleRingMat.color.set('#22c55e');
+              this.reticleDotMat.color.set('#22c55e');
+            }
+          }
+        } catch {
+          hitFound = false;
+        }
+      }
+
+      // Respaldo infalible si hit-test no detecta superficie o no está soportado:
+      // proyecta la retícula a 2.0 m frente a la cámara a nivel estimado de piso
+      if (!hitFound) {
+        const floorY =
+          this.sceneData.anchor?.origin.y ??
+          this.sceneData.pendingP1Pos?.y ??
+          camPos.y - 1.5;
+        this.reticleValid = true;
+        this.reticleMode = 'fallback-2m';
+        this.reticlePos = {
+          x: camPos.x + camForwardXZ.x * 2.0,
+          y: floorY,
+          z: camPos.z + camForwardXZ.z * 2.0,
+        };
+        this.reticleGroup.visible = true;
+        this.reticleGroup.position.set(
+          this.reticlePos.x,
+          this.reticlePos.y + 0.01,
+          this.reticlePos.z,
+        );
+        // Ámbar luminoso indicando respaldo 2m (permite fijar P1/P2 sin bloquearse)
+        this.reticleRingMat.color.set('#facc15');
+        this.reticleDotMat.color.set('#facc15');
+      }
+    } else if (this.mode === 'camera-sensors') {
+      // Posición fijada por el usuario (ej. "Estoy parado en P1" + pasos táctiles)
+      this.camera.position.copy(this.sensorPos);
+
+      if (this.hasDeviceOrientation) {
+        // Conversión estándar Z-X'-Y'' de DeviceOrientationEvent a cuaternión de cámara Three.js
+        const screenAngleDeg =
+          typeof screen !== 'undefined' && screen.orientation
+            ? screen.orientation.angle
+            : typeof window.orientation === 'number'
+              ? window.orientation
+              : 0;
+        const orientRad = -(screenAngleDeg * Math.PI) / 180;
+
+        EULER_TMP.set(this.deviceEuler.beta, this.deviceEuler.alpha, -this.deviceEuler.gamma, 'YXZ');
+        this.camera.quaternion.setFromEuler(EULER_TMP);
+        this.camera.quaternion.multiply(Q_SCREEN_ADJUST);
+        Q_ORIENT_TMP.setFromAxisAngle(ZEE_AXIS, orientRad);
+        this.camera.quaternion.multiply(Q_ORIENT_TMP);
+
+        // Aplicar ajuste fino de orientación Norte / P1→P2 (slider)
+        Q_HEADING_TMP.setFromAxisAngle(UP_AXIS, (this.sensorHeadingOffsetDeg * Math.PI) / 180);
+        this.camera.quaternion.premultiply(Q_HEADING_TMP);
+      } else {
+        // Fallback táctil/mouse suave si el dispositivo no emite DeviceOrientationEvent
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.y =
+          this.manualSensorYaw + (this.sensorHeadingOffsetDeg * Math.PI) / 180;
+        this.camera.rotation.x = this.manualSensorPitch;
+      }
+
+      const wd = new THREE.Vector3();
+      this.camera.getWorldDirection(wd);
+      camPos = { x: this.sensorPos.x, y: this.sensorPos.y, z: this.sensorPos.z };
+      const horizLen = Math.hypot(wd.x, wd.z) || 1;
+      camForwardXZ = { x: wd.x / horizLen, z: wd.z / horizLen };
+
+      this.reticleValid = false;
+      this.reticleMode = 'none';
+      this.reticlePos = { x: camPos.x, y: 0, z: camPos.z };
+    } else {
+      // MODO 3: Simulador AR en 1ª persona (1.60 m)
       const speed = 3.2;
       let moveFwd = this.padInput.forward;
       let moveRight = this.padInput.strafe;
@@ -733,7 +945,6 @@ export class ArStakingEngine {
       camPos = { x: this.simPos.x, y: this.simPos.y, z: this.simPos.z };
       camForwardXZ = { x: fx, z: fz };
 
-      // Proyectar rayo central de cámara sobre el plano del piso y = 0 para la retícula
       const rayDir = new THREE.Vector3(0, 0, -1).applyEuler(this.camera.rotation);
       if (rayDir.y < -0.04) {
         const tHit = Math.min(24, -this.simPos.y / rayDir.y);
@@ -743,22 +954,28 @@ export class ArStakingEngine {
           z: this.simPos.z + rayDir.z * tHit,
         };
         this.reticleValid = true;
+        this.reticleMode = 'simulator';
         this.reticleGroup.visible = true;
         this.reticleGroup.position.set(this.reticlePos.x, 0.012, this.reticlePos.z);
         this.reticleRingMat.color.set('#22c55e');
         this.reticleDotMat.color.set('#22c55e');
       } else {
         this.reticleValid = false;
+        this.reticleMode = 'none';
         this.reticleRingMat.color.set('#ef4444');
         this.reticleDotMat.color.set('#ef4444');
       }
     }
 
-    // Calcular objetivo más cercano y animar halo pulsante (< 1.5 m) / anillo verde neón (< 15 cm)
+    // Calcular objetivo más cercano y animar halo (< 1.5 m) / anillo verde neón (< 15 cm)
     let nearestGuide: NearestTargetGuide | null = null;
     if (this.sceneData.anchor) {
-      // Usar la retícula del suelo cuando es válida para máxima precisión al apuntar el hoyo
-      const refPos = this.reticleValid ? this.reticlePos : camPos;
+      const refPos =
+        this.mode === 'camera-sensors'
+          ? { x: camPos.x, y: 0, z: camPos.z }
+          : this.reticleValid
+            ? this.reticlePos
+            : camPos;
       nearestGuide = findNearestPendingTarget(
         refPos,
         camForwardXZ,
@@ -799,20 +1016,24 @@ export class ArStakingEngine {
 
     this.renderer.render(this.scene, this.camera);
 
-    // Emitir telemetría al HUD a ~10 Hz para mantener 60 FPS fluidos
+    // Emitir telemetría al HUD a ~10 Hz
     if (time - this.lastTelemetryEmit >= 100) {
       this.lastTelemetryEmit = time;
-      this.onTelemetry({
+      this.callbacks.onTelemetry({
         reticleValid: this.reticleValid,
+        reticleMode: this.reticleMode,
         reticlePos: { ...this.reticlePos },
         cameraPos: camPos,
         nearestGuide,
+        fps: this.currentFps,
+        sensorActive: this.hasDeviceOrientation,
       });
     }
   }
 
   public async stopSession(): Promise<void> {
     this.renderer.setAnimationLoop(null);
+    window.removeEventListener('deviceorientation', this.boundDeviceOrientation, true);
     if (this.xrSession) {
       try {
         await this.xrSession.end();
@@ -828,6 +1049,7 @@ export class ArStakingEngine {
     this.disposed = true;
 
     this.renderer.setAnimationLoop(null);
+    window.removeEventListener('deviceorientation', this.boundDeviceOrientation, true);
     if (this.xrSession) {
       void this.xrSession.end().catch(() => {});
       this.xrSession = null;
@@ -841,6 +1063,7 @@ export class ArStakingEngine {
     this.renderer.domElement.removeEventListener('pointerdown', this.boundPointerDown);
     window.removeEventListener('pointermove', this.boundPointerMove);
     window.removeEventListener('pointerup', this.boundPointerUp);
+    window.removeEventListener('pointercancel', this.boundPointerUp);
 
     disposeObjectTree(this.scene);
     this.renderer.dispose();

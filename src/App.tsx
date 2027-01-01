@@ -1647,7 +1647,11 @@ export function App() {
   );
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#f4f6f4] print:h-auto print:overflow-visible print:bg-white">
+    <div
+      className={`flex h-screen flex-col overflow-hidden print:h-auto print:overflow-visible print:bg-white ${
+        viewMode === 'ar' ? 'bg-transparent' : 'bg-[#f4f6f4]'
+      }`}
+    >
       <HeaderBar
         plotName={plotName}
         vertexCount={vertices.length}
