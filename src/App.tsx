@@ -10,6 +10,7 @@ import {
   SatelliteMap2D,
   StakingAndBomView,
   TrellisScene3D,
+  type LocalImportUiState,
   type SidebarTab,
   type SnapStepM,
   type ViewMode,
@@ -24,18 +25,25 @@ import {
   SOTARA_PLOT_METADATA,
   adjustEdgeLength,
   assessRowErosionRisk,
+  buildDemGridFromLocalGeoTiff,
+  buildDemGridFromLocalLidar,
   buildFieldControlPoints,
   buildRadarZoneKey,
+  clearActiveLocalGeoTiff,
+  clearActiveLocalLidar,
   computeBoundingBox,
   computeFieldCalibrationStats,
   computePolygonMetrics,
   computeSolarPosition,
   createLocalFrame,
   fetchDemGridForPlot,
+  generateSampleLidarXyzForPlot,
+  getActiveLocalLidarData,
   gpsToLocal,
   isOnDemandElevationSource,
   isSatelliteElevationSource,
   isSmallPlotForDem,
+  loadLocalLidarFile,
   localToGps,
   polygonArea,
   reconstructQuadFromSidesAndDiagonal,
@@ -47,6 +55,7 @@ import {
   type GeoBbox,
   type GpsCoord,
   type GpsVertexSeed,
+  type LidarCrsMode,
   type LocalFrame,
   type ObstacleKind,
   type OpenTopoDatasetType,
@@ -215,6 +224,12 @@ export function App() {
   const [isApiKeysOpen, setIsApiKeysOpen] = useState(false);
   const [apiKeyVersion, setApiKeyVersion] = useState(0);
   const [openTopoQuotaVersion, setOpenTopoQuotaVersion] = useState(0);
+  const [localImport, setLocalImport] = useState<LocalImportUiState | null>(null);
+  const [localImportProgress, setLocalImportProgress] = useState<{
+    pct: number;
+    stage: string;
+  } | null>(null);
+  const localGeoTiffFileRef = useRef<File | null>(null);
   const demAbortRef = useRef<AbortController | null>(null);
   const lastFetchedDemKeyRef = useRef<string | null>(null);
   const demSmoothingRef = useRef<number>(slopeConfig.demSmoothing ?? 0);
@@ -665,6 +680,244 @@ export function App() {
   const handleFetchUsgs3depDem = useCallback(() => {
     void runElevationFetch('usgs-3dep', demSmoothingRef.current);
   }, [runElevationFetch]);
+
+  // Handlers Bloque 4: Importador Local 100% navegador (.tif / .las / .xyz / .csv)
+  const handleImportLocalFile = useCallback(
+    async (file: File) => {
+      demAbortRef.current?.abort();
+      const controller = new AbortController();
+      demAbortRef.current = controller;
+
+      setDemError(null);
+      setDemDownloadFallbackUrl(null);
+      setDemLoading(true);
+      setLocalImportProgress({ pct: 8, stage: `Abriendo ${file.name}...` });
+
+      const lower = file.name.toLowerCase();
+      try {
+        if (lower.endsWith('.tif') || lower.endsWith('.tiff')) {
+          clearActiveLocalLidar();
+          localGeoTiffFileRef.current = file;
+          const { grid, metadata } = await buildDemGridFromLocalGeoTiff(
+            file,
+            effectiveLocalPoints,
+            metrics.centroid,
+            frame,
+            {
+              smoothing: demSmoothingRef.current,
+              signal: controller.signal,
+              onProgress: (pct, stage) => setLocalImportProgress({ pct, stage }),
+            },
+          );
+          if (controller.signal.aborted) return;
+          setLocalImport({
+            kind: 'geotiff',
+            geoTiffMeta: metadata,
+            crsSelection: metadata.detectedEpsg ? `EPSG:${metadata.detectedEpsg}` : `EPSG:${metadata.usedEpsg}`,
+            lidarGroundOnly: false,
+            lidarFilterOutliers: false,
+          });
+          setSlopeConfig((prev) => ({
+            ...prev,
+            mode: 'dem',
+            sourceId: 'local-geotiff',
+            demGrid: grid,
+          }));
+        } else {
+          clearActiveLocalGeoTiff();
+          localGeoTiffFileRef.current = null;
+          const parsed = await loadLocalLidarFile(file, {
+            signal: controller.signal,
+            onProgress: (pct, stage) => setLocalImportProgress({ pct, stage }),
+          });
+          if (controller.signal.aborted) return;
+          setLocalImportProgress({ pct: 85, stage: 'Rasterizando nube LiDAR a malla 3D...' });
+          const defaultGroundOnly = parsed.hasClassification;
+          const { grid, metadata } = buildDemGridFromLocalLidar(
+            parsed,
+            effectiveLocalPoints,
+            metrics.centroid,
+            frame,
+            {
+              crsMode: 'auto',
+              groundOnly: defaultGroundOnly,
+              filterOutliers: true,
+              smoothing: demSmoothingRef.current,
+            },
+          );
+          setLocalImport({
+            kind: 'lidar',
+            lidarMeta: metadata,
+            crsSelection: 'auto',
+            lidarGroundOnly: defaultGroundOnly,
+            lidarFilterOutliers: true,
+          });
+          setSlopeConfig((prev) => ({
+            ...prev,
+            mode: 'dem',
+            sourceId: 'local-lidar',
+            demGrid: grid,
+          }));
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setDemError(
+          err instanceof Error ? err.message : 'No se pudo importar el archivo local de elevación.',
+        );
+      } finally {
+        if (demAbortRef.current === controller) {
+          setDemLoading(false);
+          setLocalImportProgress(null);
+        }
+      }
+    },
+    [effectiveLocalPoints, frame, metrics.centroid],
+  );
+
+  const reRasterizeCachedLidar = useCallback(
+    (nextCrs: LidarCrsMode, nextGroundOnly: boolean, nextFilterOutliers: boolean) => {
+      const cached = getActiveLocalLidarData();
+      if (!cached) return;
+      setDemError(null);
+      try {
+        const { grid, metadata } = buildDemGridFromLocalLidar(
+          cached,
+          effectiveLocalPoints,
+          metrics.centroid,
+          frame,
+          {
+            crsMode: nextCrs,
+            groundOnly: nextGroundOnly,
+            filterOutliers: nextFilterOutliers,
+            smoothing: demSmoothingRef.current,
+          },
+        );
+        setLocalImport({
+          kind: 'lidar',
+          lidarMeta: metadata,
+          crsSelection: nextCrs,
+          lidarGroundOnly: nextGroundOnly,
+          lidarFilterOutliers: nextFilterOutliers,
+        });
+        setSlopeConfig((prev) => ({
+          ...prev,
+          mode: 'dem',
+          sourceId: 'local-lidar',
+          demGrid: grid,
+        }));
+      } catch (err) {
+        setDemError(
+          err instanceof Error ? err.message : 'No se pudo reproyectar la nube LiDAR con ese CRS.',
+        );
+      }
+    },
+    [effectiveLocalPoints, frame, metrics.centroid],
+  );
+
+  const handleChangeLocalCrs = useCallback(
+    async (crsCode: string) => {
+      if (!localImport) return;
+      if (localImport.kind === 'lidar') {
+        reRasterizeCachedLidar(
+          crsCode as LidarCrsMode,
+          localImport.lidarGroundOnly,
+          localImport.lidarFilterOutliers,
+        );
+        return;
+      }
+
+      const file = localGeoTiffFileRef.current;
+      if (!file) return;
+      const epsgMatch = crsCode.match(/(\d+)/);
+      const overrideEpsg = crsCode === 'auto' ? null : epsgMatch ? Number(epsgMatch[1]) : null;
+      setDemLoading(true);
+      setDemError(null);
+      setLocalImportProgress({ pct: 35, stage: `Reproyectando GeoTIFF (${crsCode})...` });
+      try {
+        const { grid, metadata } = await buildDemGridFromLocalGeoTiff(
+          file,
+          effectiveLocalPoints,
+          metrics.centroid,
+          frame,
+          {
+            crsOverrideEpsg: overrideEpsg,
+            smoothing: demSmoothingRef.current,
+            onProgress: (pct, stage) => setLocalImportProgress({ pct, stage }),
+          },
+        );
+        setLocalImport({
+          ...localImport,
+          geoTiffMeta: metadata,
+          crsSelection: crsCode,
+        });
+        setSlopeConfig((prev) => ({
+          ...prev,
+          mode: 'dem',
+          sourceId: 'local-geotiff',
+          demGrid: grid,
+        }));
+      } catch (err) {
+        setDemError(
+          err instanceof Error ? err.message : 'Error reproyectando GeoTIFF con el CRS elegido.',
+        );
+      } finally {
+        setDemLoading(false);
+        setLocalImportProgress(null);
+      }
+    },
+    [effectiveLocalPoints, frame, localImport, metrics.centroid, reRasterizeCachedLidar],
+  );
+
+  const handleToggleLidarGroundOnly = useCallback(
+    (next: boolean) => {
+      if (!localImport || localImport.kind !== 'lidar') return;
+      reRasterizeCachedLidar(
+        localImport.crsSelection as LidarCrsMode,
+        next,
+        localImport.lidarFilterOutliers,
+      );
+    },
+    [localImport, reRasterizeCachedLidar],
+  );
+
+  const handleToggleLidarFilterOutliers = useCallback(
+    (next: boolean) => {
+      if (!localImport || localImport.kind !== 'lidar') return;
+      reRasterizeCachedLidar(
+        localImport.crsSelection as LidarCrsMode,
+        localImport.lidarGroundOnly,
+        next,
+      );
+    },
+    [localImport, reRasterizeCachedLidar],
+  );
+
+  const handleClearLocalFile = useCallback(() => {
+    clearActiveLocalGeoTiff();
+    clearActiveLocalLidar();
+    localGeoTiffFileRef.current = null;
+    setLocalImport(null);
+    setLocalImportProgress(null);
+    setDemError(null);
+    setSlopeConfig((prev) => ({
+      ...prev,
+      mode: 'manual',
+      sourceId: 'flat',
+      slopeDeg: 0,
+      demGrid: null,
+    }));
+  }, []);
+
+  const handleDownloadSampleXyz = useCallback(() => {
+    const content = generateSampleLidarXyzForPlot(effectiveLocalPoints, frame);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'muestra-lidar-lote.xyz';
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [effectiveLocalPoints, frame]);
 
   // Handlers de Calibración Real de Campo (IDW p=2 por vértices y puntos internos)
   const handleUpdateFieldVertexElevation = useCallback((vertexId: string, elevationM: number) => {
@@ -1592,6 +1845,14 @@ export function App() {
                   onAddFieldInternalPoint={handleAddFieldInternalPoint}
                   onUpdateFieldInternalPoint={handleUpdateFieldInternalPoint}
                   onRemoveFieldInternalPoint={handleRemoveFieldInternalPoint}
+                  localImport={localImport}
+                  localImportProgress={localImportProgress}
+                  onImportLocalFile={(file) => void handleImportLocalFile(file)}
+                  onChangeLocalCrs={(code) => void handleChangeLocalCrs(code)}
+                  onToggleLidarGroundOnly={handleToggleLidarGroundOnly}
+                  onToggleLidarFilterOutliers={handleToggleLidarFilterOutliers}
+                  onClearLocalFile={handleClearLocalFile}
+                  onDownloadSampleXyz={handleDownloadSampleXyz}
                   onOpenApiKeys={() => setIsApiKeysOpen(true)}
                   demLoading={demLoading}
                   demError={demError}

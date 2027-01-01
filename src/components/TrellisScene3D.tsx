@@ -69,6 +69,10 @@ import type {
   WireSpan,
 } from '../structure';
 import { useI18n } from '../i18n';
+import {
+  LocalElevationImportSection,
+  type LocalImportUiState,
+} from './LocalElevationImportSection';
 
 export type CameraMode3D = 'orbit' | 'walk';
 export type LodTier = 'high' | 'medium' | 'low';
@@ -98,6 +102,14 @@ interface TrellisScene3DProps {
   onAddFieldInternalPoint: () => void;
   onUpdateFieldInternalPoint: (id: string, patch: Partial<FieldLevelPoint>) => void;
   onRemoveFieldInternalPoint: (id: string) => void;
+  localImport: LocalImportUiState | null;
+  localImportProgress: { pct: number; stage: string } | null;
+  onImportLocalFile: (file: File) => void;
+  onChangeLocalCrs: (crsCode: string) => void;
+  onToggleLidarGroundOnly: (next: boolean) => void;
+  onToggleLidarFilterOutliers: (next: boolean) => void;
+  onClearLocalFile: () => void;
+  onDownloadSampleXyz: () => void;
   onOpenApiKeys: () => void;
   demLoading?: boolean;
   demError?: string | null;
@@ -1124,6 +1136,14 @@ export function TrellisScene3D({
   onAddFieldInternalPoint,
   onUpdateFieldInternalPoint,
   onRemoveFieldInternalPoint,
+  localImport,
+  localImportProgress,
+  onImportLocalFile,
+  onChangeLocalCrs,
+  onToggleLidarGroundOnly,
+  onToggleLidarFilterOutliers,
+  onClearLocalFile,
+  onDownloadSampleXyz,
   onOpenApiKeys,
   demLoading = false,
   demError = null,
@@ -1874,6 +1894,19 @@ export function TrellisScene3D({
                   </button>
                 </div>
 
+                {/* Sección Bloque 4: Importador Local 100% navegador (.tif · .las · .xyz · .csv) */}
+                <LocalElevationImportSection
+                  localImport={localImport}
+                  progress={localImportProgress}
+                  isBusy={demLoading || localImportProgress !== null}
+                  onImportFile={onImportLocalFile}
+                  onChangeCrs={onChangeLocalCrs}
+                  onToggleLidarGroundOnly={onToggleLidarGroundOnly}
+                  onToggleLidarFilterOutliers={onToggleLidarFilterOutliers}
+                  onClearLocalFile={onClearLocalFile}
+                  onDownloadSampleXyz={onDownloadSampleXyz}
+                />
+
                 {/* Controles Manual / Calibración de Campo (2 sub-modos claros) */}
                 {activeSource === 'manual' && (
                   <div className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
@@ -2158,18 +2191,24 @@ export function TrellisScene3D({
                       />
                     </div>
 
-                    {smallPlot && activeSource !== 'usgs-3dep' && (
-                      <div className="flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10.5px] leading-snug text-amber-950">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                        <span>{SMALL_PLOT_DEM_WARNING}</span>
-                      </div>
-                    )}
+                    {smallPlot &&
+                      activeSource !== 'usgs-3dep' &&
+                      activeSource !== 'local-geotiff' &&
+                      activeSource !== 'local-lidar' && (
+                        <div className="flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10.5px] leading-snug text-amber-950">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          <span>{SMALL_PLOT_DEM_WARNING}</span>
+                        </div>
+                      )}
 
-                    {dem?.fallbackUsed && dem.warning && (
-                      <div className="rounded-lg border border-sky-300 bg-white px-2 py-1.5 text-[10.5px] leading-snug text-sky-950">
-                        {dem.warning.replace(SMALL_PLOT_DEM_WARNING, '').trim()}
-                      </div>
-                    )}
+                    {dem?.warning &&
+                      (dem.fallbackUsed ||
+                        activeSource === 'local-geotiff' ||
+                        activeSource === 'local-lidar') && (
+                        <div className="rounded-lg border border-sky-300 bg-white px-2 py-1.5 text-[10.5px] leading-snug text-sky-950">
+                          {dem.warning.replace(SMALL_PLOT_DEM_WARNING, '').trim()}
+                        </div>
+                      )}
                   </div>
                 )}
 
@@ -2244,9 +2283,13 @@ export function TrellisScene3D({
                                 ? 'OpenTopo'
                                 : slopeConfig.demGrid.sourceId === 'usgs-3dep'
                                   ? 'USGS 3DEP 1m'
-                                  : slopeConfig.demGrid.sourceId === 'open-meteo'
-                                    ? 'Respaldo 90m'
-                                    : 'AWS 30m'
+                                  : slopeConfig.demGrid.sourceId === 'local-geotiff'
+                                    ? 'GeoTIFF Local'
+                                    : slopeConfig.demGrid.sourceId === 'local-lidar'
+                                      ? 'LiDAR Local'
+                                      : slopeConfig.demGrid.sourceId === 'open-meteo'
+                                        ? 'Respaldo 90m'
+                                        : 'AWS 30m'
                           } · ${Math.round(slopeConfig.demGrid.refElevationMsnm)} msnm · ${slopeConfig.demGrid.estimatedSlopePct.toFixed(1)}%)`
                         : `Relieve Manual ${eff.slopeDeg}° (${slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'})`;
 

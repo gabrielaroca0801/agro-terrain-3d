@@ -64,7 +64,12 @@ export function isSatelliteElevationSource(sourceId: ElevationSourceId): boolean
 }
 
 export function isOnDemandElevationSource(sourceId: ElevationSourceId): boolean {
-  return sourceId === 'opentopo-dem' || sourceId === 'usgs-3dep';
+  return (
+    sourceId === 'opentopo-dem' ||
+    sourceId === 'usgs-3dep' ||
+    sourceId === 'local-geotiff' ||
+    sourceId === 'local-lidar'
+  );
 }
 
 export const DEFAULT_SOLAR_CONFIG: SolarConfig = {

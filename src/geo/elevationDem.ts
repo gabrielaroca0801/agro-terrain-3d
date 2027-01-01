@@ -1,10 +1,16 @@
 import {
   applyElevationGridSmoothing,
+  rasterizeLidarToGrid,
   sampleElevationGrid,
+  sampleLocalGeoTiffFile,
   sampleOpenTopoDemOnDemand,
   usgs3depProvider,
   type ElevationSourceId,
   type LatLngPoint,
+  type LidarCrsMode,
+  type LocalGeoTiffMetadata,
+  type LocalLidarFileData,
+  type LocalLidarMetadata,
   type OpenTopoDatasetType,
 } from './elevation';
 import { computeBoundingBox, polygonArea } from './geometry';
@@ -348,6 +354,156 @@ export async function fetchDemGridForPlot(
       isSmallPlot: smallPlot,
     },
   );
+}
+
+/**
+ * Construye una cuadrícula DEM de alta densidad (15×15) sobre el bounding box exacto del lote
+ * a partir de un archivo GeoTIFF local (.tif/.tiff) leído por ventana (`window`).
+ */
+export async function buildDemGridFromLocalGeoTiff(
+  file: File,
+  polygon: Point2D[],
+  centroid: Point2D,
+  frame: LocalFrame,
+  options?: {
+    crsOverrideEpsg?: number | null;
+    smoothing?: number;
+    signal?: AbortSignal;
+    onProgress?: (pct: number, stage: string) => void;
+  },
+): Promise<{ grid: DemElevationGrid; metadata: LocalGeoTiffMetadata }> {
+  const bounds = computeBoundingBox(polygon);
+  const maxDim = Math.max(bounds.width, bounds.height);
+  const gridSize = 15;
+  const pad = Math.min(2.0, Math.max(0.5, maxDim * 0.04));
+
+  const minX = bounds.minX - pad;
+  const maxX = bounds.maxX + pad;
+  const minY = bounds.minY - pad;
+  const maxY = bounds.maxY + pad;
+
+  const points: LatLngPoint[] = [];
+  for (let r = 0; r < gridSize; r++) {
+    const ty = r / (gridSize - 1);
+    const py = minY + ty * (maxY - minY);
+    for (let c = 0; c < gridSize; c++) {
+      const tx = c / (gridSize - 1);
+      const px = minX + tx * (maxX - minX);
+      points.push(localToGps({ x: px, y: py }, frame));
+    }
+  }
+
+  const { result, metadata } = await sampleLocalGeoTiffFile(file, points, {
+    crsOverrideEpsg: options?.crsOverrideEpsg ?? null,
+    signal: options?.signal,
+    onProgress: options?.onProgress,
+  });
+
+  const smoothing = Math.max(0, Math.min(100, options?.smoothing ?? 0));
+  const finalElevs =
+    smoothing > 0
+      ? applyElevationGridSmoothing(result.elevations, gridSize, gridSize, smoothing)
+      : result.elevations;
+
+  const grid = buildDemGridFromSamples(
+    gridSize,
+    gridSize,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    finalElevs,
+    centroid,
+    frame,
+    {
+      rawElevationsMsnm: result.elevations,
+      sourceId: 'local-geotiff',
+      sourceName: result.sourceName,
+      resolutionLabel: result.resolutionLabel,
+      attribution: result.attribution,
+      warning: result.warning,
+      fallbackUsed: false,
+      smoothing,
+      isSmallPlot: false,
+    },
+  );
+
+  return { grid, metadata };
+}
+
+/**
+ * Rasteriza los puntos LiDAR ya cacheados en memoria sobre una cuadrícula DEM (15×15)
+ * ajustada al lote, sin releer el disco al cambiar filtros o CRS.
+ */
+export function buildDemGridFromLocalLidar(
+  lidarData: LocalLidarFileData,
+  polygon: Point2D[],
+  centroid: Point2D,
+  frame: LocalFrame,
+  options?: {
+    crsMode?: LidarCrsMode;
+    groundOnly?: boolean;
+    filterOutliers?: boolean;
+    smoothing?: number;
+  },
+): { grid: DemElevationGrid; metadata: LocalLidarMetadata } {
+  const bounds = computeBoundingBox(polygon);
+  const maxDim = Math.max(bounds.width, bounds.height);
+  const gridSize = 15;
+  const pad = Math.min(2.0, Math.max(0.5, maxDim * 0.04));
+
+  const minX = bounds.minX - pad;
+  const maxX = bounds.maxX + pad;
+  const minY = bounds.minY - pad;
+  const maxY = bounds.maxY + pad;
+
+  const points: LatLngPoint[] = [];
+  for (let r = 0; r < gridSize; r++) {
+    const ty = r / (gridSize - 1);
+    const py = minY + ty * (maxY - minY);
+    for (let c = 0; c < gridSize; c++) {
+      const tx = c / (gridSize - 1);
+      const px = minX + tx * (maxX - minX);
+      points.push(localToGps({ x: px, y: py }, frame));
+    }
+  }
+
+  const { result, metadata } = rasterizeLidarToGrid(lidarData, points, polygon, frame, {
+    crsMode: options?.crsMode ?? 'auto',
+    groundOnly: options?.groundOnly,
+    filterOutliers: options?.filterOutliers,
+  });
+
+  const smoothing = Math.max(0, Math.min(100, options?.smoothing ?? 0));
+  const finalElevs =
+    smoothing > 0
+      ? applyElevationGridSmoothing(result.elevations, gridSize, gridSize, smoothing)
+      : result.elevations;
+
+  const grid = buildDemGridFromSamples(
+    gridSize,
+    gridSize,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    finalElevs,
+    centroid,
+    frame,
+    {
+      rawElevationsMsnm: result.elevations,
+      sourceId: 'local-lidar',
+      sourceName: result.sourceName,
+      resolutionLabel: result.resolutionLabel,
+      attribution: result.attribution,
+      warning: result.warning,
+      fallbackUsed: false,
+      smoothing,
+      isSmallPlot: false,
+    },
+  );
+
+  return { grid, metadata };
 }
 
 /**
