@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -7,23 +8,30 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Plus,
   RotateCcw,
   Sliders,
   Sparkles,
   Sprout,
 } from 'lucide-react';
 import {
+  BUILTIN_CROP_CATALOG,
   OVERLAP_WARNING_THRESHOLD_M,
+  type CropProfile,
   type DensityPresetId,
   type PlantNode,
   type PlantingConfig,
   type PlantingLayoutResult,
+  type SupportSystemType,
 } from '../layout';
 
 interface PlantLayoutPanelProps {
   config: PlantingConfig;
   layout: PlantingLayoutResult;
   selectedPlant: PlantNode | null;
+  customCrops: CropProfile[];
+  onSelectCropProfile: (profile: CropProfile) => void;
+  onAddCustomCrop: (profile: CropProfile) => void;
   onChangeConfig: (patch: Partial<PlantingConfig>) => void;
   onTogglePlantActive: (slotKey: string) => void;
   onNudgePlant: (slotKey: string, dxM: number, dyM: number) => void;
@@ -57,6 +65,9 @@ export function PlantLayoutPanel({
   config,
   layout,
   selectedPlant,
+  customCrops,
+  onSelectCropProfile,
+  onAddCustomCrop,
   onChangeConfig,
   onTogglePlantActive,
   onNudgePlant,
@@ -65,6 +76,56 @@ export function PlantLayoutPanel({
 }: PlantLayoutPanelProps) {
   const { stats, resolved } = layout;
   const hasManualEdits = stats.disabledCount > 0 || stats.movedCount > 0;
+  const allCrops = [...BUILTIN_CROP_CATALOG, ...customCrops];
+
+  const [showCustomCropForm, setShowCustomCropForm] = useState(false);
+  const [newCropName, setNewCropName] = useState('');
+  const [newCropPrefix, setNewCropPrefix] = useState('T');
+  const [newCropSupport, setNewCropSupport] = useState<SupportSystemType>('espaldera');
+  const [newCropPlantM, setNewCropPlantM] = useState('2.0');
+  const [newCropRowM, setNewCropRowM] = useState('2.5');
+  const [newCropWeightKg, setNewCropWeightKg] = useState('30');
+
+  const handleCreateCustomCrop = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newCropName.trim();
+    if (!cleanName) return;
+    const plantM = Math.max(0.4, Number(newCropPlantM) || 2.0);
+    const rowM = Math.max(0.5, Number(newCropRowM) || 2.5);
+    const weightKg = newCropSupport === 'open_field' || newCropSupport === 'orchard_none'
+      ? 0
+      : Math.max(0, Number(newCropWeightKg) || 0);
+    const canopyR = Number(Math.max(0.3, Math.min(2.2, Math.min(plantM, rowM) * 0.42)).toFixed(2));
+    const profile: CropProfile = {
+      id: `custom_${Date.now()}`,
+      name: cleanName,
+      shortName: cleanName.slice(0, 14),
+      codePrefix: (newCropPrefix.trim().toUpperCase().slice(0, 2) || 'X'),
+      supportSystem: newCropSupport,
+      supportLabel:
+        newCropSupport === 'trellis'
+          ? 'Emparrado'
+          : newCropSupport === 'espaldera'
+            ? 'Espaldera'
+            : 'Sin alambre',
+      defaultPlantSpacingM: plantM,
+      defaultRowSpacingM: rowM,
+      defaultPattern: newCropSupport === 'orchard_none' ? 'staggered' : 'grid',
+      defaultBorderMarginM: Math.min(1.5, Math.max(0.6, canopyR)),
+      defaultWeightKg: weightKg,
+      canopyRadiusM: canopyR,
+      plantHeightM: newCropSupport === 'open_field' ? 1.0 : 2.0,
+      overlapAlertThresholdM: Number((canopyR * 1.9).toFixed(2)),
+      colorHex: '#0f766e',
+      fruitColorHex: '#f59e0b',
+      defaultSeedlingCostCop: 3000,
+      isCustom: true,
+    };
+    onAddCustomCrop(profile);
+    onSelectCropProfile(profile);
+    setNewCropName('');
+    setShowCustomCropForm(false);
+  };
 
   return (
     <div className="space-y-4">
@@ -111,6 +172,150 @@ export function PlantLayoutPanel({
           </span>
         </div>
       )}
+
+      {/* 0. Catálogo de Cultivos Preconfigurados + Crear propio */}
+      <section className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Sprout className="h-4 w-4 text-emerald-700" />
+            <h2 className="text-xs font-bold tracking-wider text-emerald-950 uppercase">
+              Catálogo de Cultivos
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowCustomCropForm((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[10.5px] font-bold text-emerald-900 hover:bg-emerald-100"
+          >
+            <Plus className="h-3 w-3" />
+            <span>{showCustomCropForm ? 'Cerrar' : 'Crear propio'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-1.5">
+          {allCrops.map((crop) => {
+            const isSelected = (config.cropProfileId ?? 'maracuya') === crop.id;
+            return (
+              <button
+                key={crop.id}
+                type="button"
+                onClick={() => onSelectCropProfile(crop)}
+                className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-left transition ${
+                  isSelected
+                    ? 'border-emerald-600 bg-white ring-1 ring-emerald-500/40'
+                    : 'border-slate-200/90 bg-white/80 hover:border-emerald-300 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md font-mono-tabular text-[10.5px] font-extrabold text-white"
+                    style={{ backgroundColor: crop.colorHex }}
+                  >
+                    {crop.codePrefix}
+                  </span>
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">{crop.name}</p>
+                    <p className="text-[10.5px] text-slate-500">
+                      {crop.supportLabel} · {crop.defaultPlantSpacingM}×{crop.defaultRowSpacingM}m ·{' '}
+                      {crop.defaultWeightKg > 0 ? `${crop.defaultWeightKg} kg` : 'Sin techo'}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${
+                    isSelected
+                      ? 'border-emerald-600 bg-emerald-600 shadow-[inset_0_0_0_2.5px_white]'
+                      : 'border-slate-300'
+                  }`}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        {showCustomCropForm && (
+          <form
+            onSubmit={handleCreateCustomCrop}
+            className="mt-2.5 space-y-2 rounded-lg border border-emerald-200 bg-white p-2.5 text-xs"
+          >
+            <p className="text-[11px] font-bold text-emerald-950">Nuevo cultivo personalizado</p>
+            <div className="grid grid-cols-3 gap-1.5">
+              <input
+                type="text"
+                required
+                placeholder="Ej. Lulo / Gulupa"
+                value={newCropName}
+                onChange={(e) => setNewCropName(e.target.value)}
+                className="col-span-2 rounded border border-slate-200 px-2 py-1 text-xs"
+              />
+              <input
+                type="text"
+                maxLength={2}
+                placeholder="Prefijo"
+                value={newCropPrefix}
+                onChange={(e) => setNewCropPrefix(e.target.value)}
+                className="font-mono-tabular rounded border border-slate-200 px-2 py-1 text-center text-xs uppercase"
+              />
+            </div>
+
+            <select
+              aria-label="Tipo de estructura para cultivo propio"
+              value={newCropSupport}
+              onChange={(e) => setNewCropSupport(e.target.value as SupportSystemType)}
+              className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium"
+            >
+              <option value="trellis">Emparrado completo (techado alambre)</option>
+              <option value="espaldera">Espaldera por surco (sin techo)</option>
+              <option value="open_field">Surcos sin estructura (campo abierto)</option>
+              <option value="orchard_none">Frutales / Árboles (tresbolillo sin alambre)</option>
+            </select>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="text-[10px] text-slate-500">
+                Planta (m)
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0.4"
+                  value={newCropPlantM}
+                  onChange={(e) => setNewCropPlantM(e.target.value)}
+                  className="font-mono-tabular mt-0.5 w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-slate-900"
+                />
+              </label>
+              <label className="text-[10px] text-slate-500">
+                Surco (m)
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0.5"
+                  value={newCropRowM}
+                  onChange={(e) => setNewCropRowM(e.target.value)}
+                  className="font-mono-tabular mt-0.5 w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-slate-900"
+                />
+              </label>
+              <label className="text-[10px] text-slate-500">
+                Peso (kg)
+                <input
+                  type="number"
+                  step="5"
+                  min="0"
+                  disabled={newCropSupport === 'open_field' || newCropSupport === 'orchard_none'}
+                  value={newCropWeightKg}
+                  onChange={(e) => setNewCropWeightKg(e.target.value)}
+                  className="font-mono-tabular mt-0.5 w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-slate-900 disabled:opacity-45"
+                />
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-emerald-700 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+            >
+              Guardar y aplicar cultivo
+            </button>
+          </form>
+        )}
+      </section>
 
       {/* 1. Resumen de siembra */}
       <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">

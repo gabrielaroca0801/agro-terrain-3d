@@ -22,6 +22,7 @@ import {
   computePolygonMetrics,
   computeSolarPosition,
   createLocalFrame,
+  fetchOpenMeteoDemGrid,
   gpsToLocal,
   localToGps,
   polygonArea,
@@ -40,6 +41,7 @@ import {
 } from './geo';
 import {
   DEFAULT_PLANTING_CONFIG,
+  type CropProfile,
   type PlantOverrideMap,
   type PlantingConfig,
 } from './layout';
@@ -146,8 +148,9 @@ export function App() {
   const [isTapeCalibrated, setIsTapeCalibrated] = useState(false);
   const [isDefineTerrainOpen, setIsDefineTerrainOpen] = useState(false);
 
-  // Estado de distribución agronómica (Paso 2)
+  // Estado de distribución agronómica y catálogo de cultivos
   const [plantingConfig, setPlantingConfig] = useState<PlantingConfig>(DEFAULT_PLANTING_CONFIG);
+  const [customCrops, setCustomCrops] = useState<CropProfile[]>([]);
   const [plantOverrides, setPlantOverrides] = useState<PlantOverrideMap>({});
   const [selectedPlantKey, setSelectedPlantKey] = useState<string | null>(null);
 
@@ -155,8 +158,10 @@ export function App() {
   const [structureConfig, setStructureConfig] = useState<StructureConfig>(DEFAULT_STRUCTURE_CONFIG);
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
 
-  // Realismo de terreno: pendiente, obstáculos y simulador solar (Paso 5)
+  // Realismo de terreno: pendiente, DEM Open-Meteo, obstáculos y simulador solar
   const [slopeConfig, setSlopeConfig] = useState<TerrainSlopeConfig>(DEFAULT_SLOPE_CONFIG);
+  const [demLoading, setDemLoading] = useState(false);
+  const [demError, setDemError] = useState<string | null>(null);
   const [obstacles, setObstacles] = useState<TerrainObstacle[]>([]);
   const [placingObstacleKind, setPlacingObstacleKind] = useState<ObstacleKind | null>(null);
   const [solarConfig, setSolarConfig] = useState<SolarConfig>(DEFAULT_SOLAR_CONFIG);
@@ -357,10 +362,64 @@ export function App() {
     );
   }, [effectiveLocalPoints, frame, p4SouthOffsetM]);
 
-  // Handlers de siembra (Paso 2)
+  // Handlers de siembra y catálogo de cultivos
   const handleChangePlantingConfig = useCallback((patch: Partial<PlantingConfig>) => {
     setPlantingConfig((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const handleSelectCropProfile = useCallback((profile: CropProfile) => {
+    setPlantOverrides({});
+    setSelectedPlantKey(null);
+    setPlantingConfig((prev) => ({
+      ...prev,
+      cropProfileId: profile.id,
+      cropName: profile.name,
+      codePrefix: profile.codePrefix,
+      supportSystem: profile.supportSystem,
+      plantHeightM: profile.plantHeightM,
+      overlapThresholdM: profile.overlapAlertThresholdM,
+      cropColorHex: profile.colorHex,
+      fruitColorHex: profile.fruitColorHex,
+      canopyRadiusM: profile.canopyRadiusM,
+      preset: 'custom',
+      plantSpacingM: profile.defaultPlantSpacingM,
+      rowSpacingM: profile.defaultRowSpacingM,
+      pattern: profile.defaultPattern,
+      borderMarginM: profile.defaultBorderMarginM,
+      cropZoneMode: profile.id === 'granadilla' ? 'granadilla_only' : 'maracuya_only',
+    }));
+    setStructureConfig((prev) => ({
+      ...prev,
+      supportSystem: profile.supportSystem,
+      plantWeightKg: profile.defaultWeightKg,
+      canopyHeightM: Math.max(1.8, Math.min(2.2, profile.plantHeightM)),
+    }));
+  }, []);
+
+  const handleAddCustomCrop = useCallback((profile: CropProfile) => {
+    setCustomCrops((prev) => [...prev, profile]);
+  }, []);
+
+  const handleFetchOpenMeteoDem = useCallback(async () => {
+    setDemLoading(true);
+    setDemError(null);
+    try {
+      const grid = await fetchOpenMeteoDemGrid(effectiveLocalPoints, metrics.centroid, frame);
+      setSlopeConfig((prev) => ({
+        ...prev,
+        mode: 'dem',
+        demGrid: grid,
+      }));
+    } catch (err) {
+      setDemError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo consultar Open-Meteo Elevation. Verifica tu conexión.',
+      );
+    } finally {
+      setDemLoading(false);
+    }
+  }, [effectiveLocalPoints, frame, metrics.centroid]);
 
   const handleAlignRowsToContour = useCallback((recommendedAngleDeg: number) => {
     setPlantingConfig((prev) => ({
@@ -496,6 +555,7 @@ export function App() {
     setPlantOverrides({});
     setStructureConfig(DEFAULT_STRUCTURE_CONFIG);
     setSlopeConfig(DEFAULT_SLOPE_CONFIG);
+    setDemError(null);
     setObstacles([]);
     setPlacingObstacleKind(null);
     setSolarConfig(DEFAULT_SOLAR_CONFIG);
@@ -712,6 +772,9 @@ export function App() {
             plantingConfig={plantingConfig}
             plantingLayout={plantingLayout}
             selectedPlant={selectedPlant}
+            customCrops={customCrops}
+            onSelectCropProfile={handleSelectCropProfile}
+            onAddCustomCrop={handleAddCustomCrop}
             onChangePlantingConfig={handleChangePlantingConfig}
             onTogglePlantActive={handleTogglePlantActive}
             onNudgePlant={handleNudgePlant}
@@ -724,6 +787,9 @@ export function App() {
             onChangeStructureConfig={handleChangeStructureConfig}
             slopeConfig={slopeConfig}
             onChangeSlopeConfig={handleChangeSlopeConfig}
+            onFetchOpenMeteoDem={handleFetchOpenMeteoDem}
+            demLoading={demLoading}
+            demError={demError}
             erosion={erosion}
             onAlignRowsToContour={handleAlignRowsToContour}
             obstacles={obstacles}

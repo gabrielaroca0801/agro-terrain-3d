@@ -1,4 +1,5 @@
 import type { Point2D } from '../geo';
+import type { SupportSystemType } from './crops';
 
 export type CropSpecies = 'maracuya' | 'granadilla';
 
@@ -11,6 +12,22 @@ export type DensityPresetId = 'optimal_3x3' | 'target_35_40' | 'custom';
 export type OverlapSeverity = 'none' | 'warning' | 'danger';
 
 export interface PlantingConfig {
+  /** ID del perfil activo del catálogo de cultivos (ej. "maracuya", "aji_pique", "cafe_frutales" o personalizado) */
+  cropProfileId?: string;
+  /** Nombre legible del cultivo activo */
+  cropName?: string;
+  /** Prefijo para numeración de plantas cuando no está en modo 2 bloques (ej. "M", "G", "A", "U", "C") */
+  codePrefix?: string;
+  /** Sistema de soporte del cultivo (emparrado, espaldera o sin estructura) */
+  supportSystem?: SupportSystemType;
+  /** Altura visual de planta adulta en 3D (m) */
+  plantHeightM?: number;
+  /** Distancia mínima entre plantas antes de alertar sombra/hongos (m) */
+  overlapThresholdM?: number;
+  /** Color de follaje en 2D/3D */
+  cropColorHex?: string;
+  /** Color de fruto en 3D */
+  fruitColorHex?: string;
   preset: DensityPresetId;
   /** Distancia entre plantas dentro del surco (m) */
   plantSpacingM: number;

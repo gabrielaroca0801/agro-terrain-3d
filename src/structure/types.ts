@@ -1,10 +1,13 @@
 import type { Point2D } from '../geo';
+import type { SupportSystemType } from '../layout';
 
 export type PostRole = 'corner' | 'header' | 'perimeter' | 'interior';
 
 export type StructuralStatus = 'ok' | 'warning' | 'critical';
 
 export interface StructureConfig {
+  /** Sistema de soporte según cultivo: emparrado completo, espaldera por surco o sin estructura */
+  supportSystem?: SupportSystemType;
   /** Separación máxima entre postes perimetrales intermedios (4.0 - 6.0 m) */
   perimeterPostSpacingM: number;
   /** Vano máximo permitido entre postes internos sobre el surco (4.0 - 6.0 m) */

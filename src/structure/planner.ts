@@ -34,6 +34,7 @@ export const CRITICAL_POST_LOAD_KG = 240;
 export const WARNING_POST_LOAD_KG = 185;
 
 export const DEFAULT_STRUCTURE_CONFIG: StructureConfig = {
+  supportSystem: 'trellis',
   perimeterPostSpacingM: 5.0,
   interiorMaxSpanM: 5.0,
   embedDepthM: 0.7,
@@ -162,15 +163,18 @@ export function computeTrellisStructure(
   const obstacles = options.obstacles ?? [];
   const slope = options.slope ?? DEFAULT_SLOPE_CONFIG;
   const frame = options.frame;
+  const supportSystem = config.supportSystem ?? layout.config.supportSystem ?? 'trellis';
+  const hasTerrainRelief =
+    Boolean(frame) && ((slope.mode === 'dem' && Boolean(slope.demGrid)) || slope.slopeDeg > 0.01);
   const centroid = polygonCentroid(polygon);
-  const maxGroundY =
-    frame && slope.slopeDeg > 0.01
-      ? getMaxTerrainElevation(polygon, centroid, frame, slope)
-      : 0;
+  const maxGroundY = hasTerrainRelief && frame
+    ? getMaxTerrainElevation(polygon, centroid, frame, slope)
+    : 0;
   let postsAdjustedByObstacles = 0;
 
   const n = polygon.length;
-  if (n < 3) {
+  // Cultivos sin estructura de alambre (Ají pique, Café / Aguacate / Cítricos)
+  if (n < 3 || supportSystem === 'open_field' || supportSystem === 'orchard_none') {
     return {
       config,
       posts: [],
@@ -202,25 +206,28 @@ export function computeTrellisStructure(
     };
   }
 
+  const isEspaldera = supportSystem === 'espaldera';
   const drafts: InternalPostDraft[] = [];
   let seqCounter = 0;
   const makeTempId = () => `tmp_${++seqCounter}`;
 
-  // 1. Postes de esquina en los vértices del polígono
-  const cornerDrafts: InternalPostDraft[] = polygon.map((pt, idx) => {
-    const d: InternalPostDraft = {
-      tempId: makeTempId(),
-      role: 'corner',
-      pos: { ...pt },
-      edgeIndex: idx,
-      edgeS: 0,
-      rowIndex: null,
-      isRowHeaderEnd: false,
-      rowOutwardDirs: [],
-    };
-    drafts.push(d);
-    return d;
-  });
+  // 1. Postes de esquina en los vértices del polígono (solo para emparrado techado)
+  const cornerDrafts: InternalPostDraft[] = isEspaldera
+    ? []
+    : polygon.map((pt, idx) => {
+        const d: InternalPostDraft = {
+          tempId: makeTempId(),
+          role: 'corner',
+          pos: { ...pt },
+          edgeIndex: idx,
+          edgeS: 0,
+          rowIndex: null,
+          isRowHeaderEnd: false,
+          rowOutwardDirs: [],
+        };
+        drafts.push(d);
+        return d;
+      });
 
   // Dirección unitaria de los surcos desde el layout de plantas
   const rowRad = (layout.resolved.rowAngleDeg * Math.PI) / 180;
@@ -304,9 +311,10 @@ export function computeTrellisStructure(
     }
   }
 
-  // 3. Postes perimetrales intermedios (subdividiendo cada borde según perimeterPostSpacingM)
+  // 3. Postes perimetrales intermedios (solo en emparrado techado, no en espaldera por surcos)
   const perimeterOrderedSpans: { from: InternalPostDraft; to: InternalPostDraft }[] = [];
 
+  if (!isEspaldera) {
   for (let eIdx = 0; eIdx < n; eIdx++) {
     const a = polygon[eIdx];
     const b = polygon[(eIdx + 1) % n];
@@ -364,6 +372,7 @@ export function computeTrellisStructure(
     for (let k = 0; k < edgeSequence.length - 1; k++) {
       perimeterOrderedSpans.push({ from: edgeSequence[k], to: edgeSequence[k + 1] });
     }
+  }
   }
 
   // 4. Postes internos de soporte alineados con cada surco (vano máximo configurable 4..6 m)
@@ -494,9 +503,9 @@ export function computeTrellisStructure(
     const id = formatPostCode(idx + 1);
     tempIdToCode.set(d.tempId, id);
     const groundY =
-      frame && slope.slopeDeg > 0.01 ? getTerrainElevation(d.pos, centroid, frame, slope) : 0;
+      hasTerrainRelief && frame ? getTerrainElevation(d.pos, centroid, frame, slope) : 0;
     const roofY =
-      frame && slope.slopeDeg > 0.01
+      hasTerrainRelief && frame
         ? getRoofElevation(d.pos, centroid, maxGroundY, frame, slope, config.canopyHeightM)
         : config.canopyHeightM;
     const freeHeightM = Number(Math.max(config.canopyHeightM, roofY - groundY).toFixed(2));
@@ -616,8 +625,9 @@ export function computeTrellisStructure(
     });
   }
 
-  // 8. Malla secundaria calibre 14/16 formando el techo cada 60 cm (2 direcciones ortogonales)
+  // 8. Malla secundaria calibre 14/16 formando el techo cada 60 cm (solo emparrado techado, no espaldera)
   const secondaryWires: WireSpan[] = [];
+  if (!isEspaldera) {
   const meshStep = Math.max(0.3, config.secondaryMeshSpacingM);
   let uMin = Infinity;
   let uMax = -Infinity;
@@ -679,6 +689,7 @@ export function computeTrellisStructure(
         status: 'ok',
       });
     }
+  }
   }
 
   // 9. Simulación O(N) de área tributaria y cargas en postes y tramos (escalable a >10.000 plantas)

@@ -2,11 +2,13 @@ import { useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   ClipboardList,
+  DollarSign,
   Download,
   FileJson,
   FileSpreadsheet,
   Package,
   Printer,
+  RotateCcw,
   Search,
   Square,
   Upload,
@@ -20,9 +22,15 @@ import {
 } from '../geo';
 import type { PlantingLayoutResult } from '../layout';
 import {
+  DEFAULT_UNIT_PRICES_COP,
+  DEFAULT_UNIT_PRICES_USD,
   computeBillOfMaterials,
+  computeProjectBudget,
   computeStakingTable,
   generateStakingCsv,
+  type BudgetItemKey,
+  type BudgetUnitPrices,
+  type CurrencyCode,
   type StakingFilter,
   type TrellisStructureSummary,
 } from '../structure';
@@ -56,6 +64,8 @@ export function StakingAndBomView({
   const [sortKey, setSortKey] = useState<SortKey>('id');
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [showPlanPreview, setShowPlanPreview] = useState(true);
+  const [currency, setCurrency] = useState<CurrencyCode>('COP');
+  const [unitPrices, setUnitPrices] = useState<BudgetUnitPrices>(DEFAULT_UNIT_PRICES_COP);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const printSvgRef = useRef<SVGSVGElement | null>(null);
@@ -69,6 +79,28 @@ export function StakingAndBomView({
     () => computeBillOfMaterials(plantingLayout, structure),
     [plantingLayout, structure],
   );
+
+  const budget = useMemo(
+    () => computeProjectBudget(bom, metrics.areaM2, currency, unitPrices),
+    [bom, currency, metrics.areaM2, unitPrices],
+  );
+
+  const handleSwitchCurrency = (next: CurrencyCode) => {
+    if (next === currency) return;
+    setCurrency(next);
+    setUnitPrices(next === 'COP' ? DEFAULT_UNIT_PRICES_COP : DEFAULT_UNIT_PRICES_USD);
+  };
+
+  const handleEditUnitPrice = (key: BudgetItemKey, val: number) => {
+    setUnitPrices((prev) => ({ ...prev, [key]: Math.max(0, val) }));
+  };
+
+  const formatMoney = (amount: number): string => {
+    if (currency === 'COP') {
+      return `$${Math.round(amount).toLocaleString('es-CO')} COP`;
+    }
+    return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`;
+  };
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -337,6 +369,133 @@ export function StakingAndBomView({
                 Neto {bom.twineNetM.toFixed(0)} m ({(bom.twineNetM / Math.max(1, bom.activePlantsCount)).toFixed(2)}{' '}
                 m/planta) + 10% nudos
               </p>
+            </div>
+          </div>
+        </section>
+
+        {/* 1B. Estimador Económico de Montaje (COP / USD) */}
+        <section className="rounded-2xl border border-emerald-200/90 bg-white p-4 shadow-2xs print:break-inside-avoid print:rounded-none print:border-slate-300 print:p-3 print:shadow-none">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <DollarSign className="h-4 w-4 text-emerald-700 print:hidden" />
+              <div>
+                <h3 className="text-xs font-extrabold tracking-wider text-slate-700 uppercase">
+                  Estimador Económico del Montaje ({currency})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Edita el precio unitario según cotización local para calcular el presupuesto total.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 print:hidden">
+              <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs font-bold">
+                {(['COP', 'USD'] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => handleSwitchCurrency(code)}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      currency === code
+                        ? 'bg-emerald-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {code}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setUnitPrices(
+                    currency === 'COP' ? DEFAULT_UNIT_PRICES_COP : DEFAULT_UNIT_PRICES_USD,
+                  )
+                }
+                title="Restaurar precios de referencia"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Ref.</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-100/90 text-[10.5px] font-bold tracking-wide text-slate-600 uppercase">
+                  <th className="px-3 py-2">Concepto</th>
+                  <th className="px-2.5 py-2 text-right">Cant.</th>
+                  <th className="px-2.5 py-2 text-right">Precio Unitario ({currency})</th>
+                  <th className="bg-emerald-50/70 px-3 py-2 text-right text-emerald-950">
+                    Subtotal
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {budget.items
+                  .filter((it) => it.quantity > 0)
+                  .map((item) => (
+                    <tr key={item.key} className="hover:bg-slate-50/60">
+                      <td className="px-3 py-2">
+                        <p className="font-semibold text-slate-800">{item.label}</p>
+                        <p className="font-mono-tabular text-[10px] text-slate-500">{item.spec}</p>
+                      </td>
+                      <td className="font-mono-tabular whitespace-nowrap px-2.5 py-2 text-right font-bold text-slate-900">
+                        {item.quantity} <span className="font-normal text-slate-500">{item.unit}</span>
+                      </td>
+                      <td className="px-2.5 py-2 text-right">
+                        <input
+                          type="number"
+                          min="0"
+                          step={currency === 'COP' ? '500' : '0.25'}
+                          aria-label={`Precio unitario ${item.label}`}
+                          value={item.unitPrice}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isFinite(val)) handleEditUnitPrice(item.key, val);
+                          }}
+                          className="font-mono-tabular w-28 rounded-md border border-slate-200 bg-white px-2 py-1 text-right text-xs font-semibold text-slate-900 focus:border-emerald-600 focus:outline-none print:border-0 print:bg-transparent"
+                        />
+                      </td>
+                      <td className="font-mono-tabular whitespace-nowrap bg-emerald-50/35 px-3 py-2 text-right font-bold text-emerald-950">
+                        {formatMoney(item.subtotal)}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-emerald-200 bg-emerald-50/70">
+                  <td colSpan={3} className="px-3 py-2.5 text-right text-xs font-extrabold text-emerald-950 uppercase">
+                    Presupuesto Total Estimado
+                  </td>
+                  <td className="font-mono-tabular whitespace-nowrap px-3 py-2.5 text-right text-base font-extrabold text-emerald-950">
+                    {formatMoney(budget.totalCost)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
+              <span className="text-slate-500">Costo estimado / planta:</span>{' '}
+              <strong className="font-mono-tabular text-slate-900">
+                {formatMoney(budget.costPerPlant)}
+              </strong>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
+              <span className="text-slate-500">Costo estimado / m²:</span>{' '}
+              <strong className="font-mono-tabular text-slate-900">
+                {formatMoney(budget.costPerM2)}
+              </strong>
+            </div>
+            <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200/80">
+              <span className="text-slate-500">Mano de obra estimada:</span>{' '}
+              <strong className="font-mono-tabular text-slate-900">
+                {budget.estimatedLaborDays} jornales
+              </strong>
             </div>
           </div>
         </section>

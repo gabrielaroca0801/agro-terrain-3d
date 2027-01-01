@@ -19,6 +19,7 @@ import {
   computeVertexUvOnTileGrid,
   fetchEsriSatelliteCanvas,
   formatSolarHour,
+  getEffectiveSlopeStats,
   getMaxTerrainElevation,
   getRoofElevation,
   getTerrainElevation,
@@ -159,7 +160,7 @@ function PlotTerrainMesh({
         shape.lineTo(vertices[i].pos.x, -vertices[i].pos.y);
       }
       shape.closePath();
-      const sg = new THREE.ShapeGeometry(shape, 4);
+      const sg = new THREE.ShapeGeometry(shape, slopeConfig.mode === 'dem' ? 8 : 4);
       sg.rotateX(-Math.PI / 2);
       const posAttr = sg.attributes.position;
       for (let i = 0; i < posAttr.count; i++) {
@@ -173,7 +174,8 @@ function PlotTerrainMesh({
       pGeo = sg;
     }
 
-    const mGeo = new THREE.PlaneGeometry(160, 160, 20, 20);
+    const segs = slopeConfig.mode === 'dem' ? 32 : 20;
+    const mGeo = new THREE.PlaneGeometry(160, 160, segs, segs);
     mGeo.rotateX(-Math.PI / 2);
     const mPos = mGeo.attributes.position;
     for (let i = 0; i < mPos.count; i++) {
@@ -428,16 +430,25 @@ function AnchorsInstancedMesh({
  */
 function PlantsInstancedLayer({
   plants,
+  plantingConfig,
   getGroundYAt,
   getRoofYAt,
   lod,
 }: {
   plants: PlantNode[];
+  plantingConfig: PlantingLayoutResult['config'];
   getGroundYAt: (p: Point2D) => number;
   getRoofYAt: (p: Point2D) => number;
   lod: LodTier;
 }) {
   const activePlants = useMemo(() => plants.filter((p) => p.active), [plants]);
+  const supportSystem = plantingConfig.supportSystem ?? 'trellis';
+  const isTrellis = supportSystem === 'trellis';
+  const isEspaldera = supportSystem === 'espaldera';
+  const isOpenField = supportSystem === 'open_field';
+  const isOrchard = supportSystem === 'orchard_none';
+  const canopyR = Math.max(0.28, Math.min(1.6, plantingConfig.canopyRadiusM * 0.78));
+  const targetPlantH = plantingConfig.plantHeightM ?? 2.1;
   const stemRef = useRef<THREE.InstancedMesh | null>(null);
   const canopyRef = useRef<THREE.InstancedMesh | null>(null);
   const fruitRef = useRef<THREE.InstancedMesh | null>(null);
@@ -504,23 +515,40 @@ function PlantsInstancedLayer({
     for (let i = 0; i < activePlants.length; i++) {
       const pl = activePlants[i];
       const gy = getGroundYAt(pl.pos);
-      const ry = getRoofYAt(pl.pos);
-      const spanH = Math.max(1.0, ry - gy);
+      const ry = isTrellis || isEspaldera ? getRoofYAt(pl.pos) : gy + targetPlantH;
+      const spanH = Math.max(0.4, ry - gy);
       const isMaracuya = pl.species === 'maracuya';
+      const isSplitBlocks = plantingConfig.cropZoneMode === 'split_blocks';
 
-      // Tallo / tutor vertical
-      dummy.position.set(pl.pos.x, gy + spanH * 0.5, pl.pos.y);
+      // Tallo / tronco / tutor vertical adaptado al tipo de cultivo
+      const stemH = isOpenField ? spanH * 0.55 : isOrchard ? spanH * 0.65 : spanH;
+      const stemScaleXZ = isOrchard ? 3.2 : isOpenField ? 0.9 : 1.0;
+      dummy.position.set(pl.pos.x, gy + stemH * 0.5, pl.pos.y);
       dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, spanH, 1);
+      dummy.scale.set(stemScaleXZ, stemH, stemScaleXZ);
       dummy.updateMatrix();
       stemMesh.setMatrixAt(i, dummy.matrix);
-      color.set(isMaracuya ? '#3f7d20' : '#2d6a3e');
+      color.set(isOrchard ? '#5c3a21' : isMaracuya ? '#3f7d20' : '#2d6a3e');
       stemMesh.setColorAt(i, color);
 
-      // Copa adulta sobre el techo de alambre (color por cultivo o alerta de sombra/hongos)
-      dummy.position.set(pl.pos.x, ry + 0.04, pl.pos.y);
+      // Copa adulta adaptada al cultivo (emparrado plano vs arbusto/árbol redondeado)
+      const canopyY = isTrellis
+        ? ry + 0.04
+        : isEspaldera
+          ? gy + spanH * 0.72
+          : isOpenField
+            ? gy + spanH * 0.68
+            : gy + spanH * 0.78;
+      const canopyScaleY = isTrellis
+        ? 0.24
+        : isEspaldera
+          ? canopyR * 0.75
+          : isOpenField
+            ? canopyR * 0.95
+            : canopyR * 0.85;
+      dummy.position.set(pl.pos.x, canopyY, pl.pos.y);
       dummy.rotation.set(0, (i * 1.17) % Math.PI, 0);
-      dummy.scale.set(0.92, 0.24, 0.92);
+      dummy.scale.set(canopyR, canopyScaleY, canopyR);
       dummy.updateMatrix();
       canopyMesh.setMatrixAt(i, dummy.matrix);
 
@@ -528,6 +556,8 @@ function PlantsInstancedLayer({
         color.set('#dc2626');
       } else if (pl.overlapSeverity === 'warning') {
         color.set('#f59e0b');
+      } else if (!isSplitBlocks && plantingConfig.cropColorHex) {
+        color.set(plantingConfig.cropColorHex);
       } else if (isMaracuya) {
         color.set('#228b3b');
       } else {
@@ -535,20 +565,27 @@ function PlantsInstancedLayer({
       }
       canopyMesh.setColorAt(i, color);
 
-      // Frutos colgando (solo en LOD Alto < 300 plantas)
+      // Frutos colgando / visibles (solo en LOD Alto < 300 plantas)
       if (fruitMesh && lod === 'high') {
-        const fruitColor = isMaracuya ? '#facc15' : '#fb923c';
+        const fruitColor =
+          !isSplitBlocks && plantingConfig.fruitColorHex
+            ? plantingConfig.fruitColorHex
+            : isMaracuya
+              ? '#facc15'
+              : '#fb923c';
         color.set(fruitColor);
+        const fR = Math.max(0.14, canopyR * 0.35);
+        const fY = isTrellis ? ry - 0.15 : canopyY - canopyScaleY * 0.2;
         const offsets: [number, number, number][] = [
-          [0.32, ry - 0.14, 0.18],
-          [-0.28, ry - 0.16, -0.22],
-          [0.08, ry - 0.15, -0.34],
+          [fR, fY, fR * 0.6],
+          [-fR * 0.9, fY - 0.02, -fR * 0.7],
+          [fR * 0.25, fY - 0.01, -fR],
         ];
         for (let f = 0; f < 3; f++) {
           const idx = i * 3 + f;
           dummy.position.set(pl.pos.x + offsets[f][0], offsets[f][1], pl.pos.y + offsets[f][2]);
           dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
+          dummy.scale.set(isOpenField ? 0.75 : 1, isOpenField ? 0.75 : 1, isOpenField ? 0.75 : 1);
           dummy.updateMatrix();
           fruitMesh.setMatrixAt(idx, dummy.matrix);
           fruitMesh.setColorAt(idx, color);
@@ -569,7 +606,25 @@ function PlantsInstancedLayer({
       if (fruitMesh.instanceColor) fruitMesh.instanceColor.needsUpdate = true;
       fruitMesh.computeBoundingSphere();
     }
-  }, [activePlants, capacity, fruitCapacity, getGroundYAt, getRoofYAt, lod, stemGeo, canopyGeo]);
+  }, [
+    activePlants,
+    canopyGeo,
+    canopyR,
+    capacity,
+    fruitCapacity,
+    getGroundYAt,
+    getRoofYAt,
+    isEspaldera,
+    isOpenField,
+    isOrchard,
+    isTrellis,
+    lod,
+    plantingConfig.cropColorHex,
+    plantingConfig.cropZoneMode,
+    plantingConfig.fruitColorHex,
+    stemGeo,
+    targetPlantH,
+  ]);
 
   if (activePlants.length === 0) return null;
 
@@ -1227,6 +1282,7 @@ export function TrellisScene3D({
         {/* InstancedMesh #3 y #4 (+ frutos en LOD alto): TODAS las plantas */}
         <PlantsInstancedLayer
           plants={plantingLayout.plants}
+          plantingConfig={plantingLayout.config}
           getGroundYAt={getGroundYAt}
           getRoofYAt={getRoofYAt}
           lod={lod}
@@ -1421,7 +1477,10 @@ export function TrellisScene3D({
             <>
               <Compass className="h-3.5 w-3.5 text-emerald-700" />
               <span>
-                Pendiente {slopeConfig.slopeDeg}° ({slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'}) · Sol {solarPos.altitudeDeg.toFixed(0)}°
+                {slopeConfig.mode === 'dem' && slopeConfig.demGrid
+                  ? `Relieve DEM (${Math.round(slopeConfig.demGrid.refElevationMsnm)} msnm · ${slopeConfig.demGrid.estimatedSlopePct.toFixed(0)}%)`
+                  : `Pendiente ${getEffectiveSlopeStats(slopeConfig).slopeDeg}° (${slopeConfig.roofMode === 'level' ? 'nivelado' : 'paralelo'})`}{' '}
+                · Sol {solarPos.altitudeDeg.toFixed(0)}°
               </span>
             </>
           ) : (

@@ -29,6 +29,14 @@ export const DEFAULT_CANOPY_RADIUS_M = 1.2;
 export const DEFAULT_BORDER_MARGIN_M = 1.2;
 
 export const DEFAULT_PLANTING_CONFIG: PlantingConfig = {
+  cropProfileId: 'maracuya',
+  cropName: 'Maracuyá',
+  codePrefix: 'M',
+  supportSystem: 'trellis',
+  plantHeightM: 2.1,
+  overlapThresholdM: OVERLAP_WARNING_THRESHOLD_M,
+  cropColorHex: '#228b3b',
+  fruitColorHex: '#facc15',
   preset: 'target_35_40',
   plantSpacingM: 2.55,
   rowSpacingM: 2.25,
@@ -569,8 +577,12 @@ function getSpeciesForRow(
   return rowIndex < maracuyaRowCount ? 'maracuya' : 'granadilla';
 }
 
-function formatPlantCode(species: CropSpecies, indexOneBased: number): string {
-  const prefix = species === 'maracuya' ? 'M' : 'G';
+function formatPlantCode(
+  species: CropSpecies,
+  indexOneBased: number,
+  customPrefix?: string,
+): string {
+  const prefix = customPrefix || (species === 'maracuya' ? 'M' : 'G');
   return `${prefix}-${String(indexOneBased).padStart(2, '0')}`;
 }
 
@@ -634,9 +646,10 @@ export function computePlantingLayout(
     const offsetY = ov?.offsetY ?? 0;
     const shiftM = Math.hypot(offsetX, offsetY);
 
+    const singlePrefix = config.cropZoneMode === 'split_blocks' ? undefined : config.codePrefix;
     return {
       slotKey,
-      code: formatPlantCode(species, seq),
+      code: formatPlantCode(species, seq, singlePrefix),
       species,
       rowIndex: slot.rowIndex,
       colIndex: slot.colIndex,
@@ -650,14 +663,19 @@ export function computePlantingLayout(
     };
   });
 
-  // Análisis O(N) con Spatial Hash Grid para distancias y alertas de solapamiento (< 2.3 m)
+  // Análisis O(N) con Spatial Hash Grid para distancias y alertas de solapamiento adaptadas al cultivo
   const activePlants = plants.filter((p) => p.active);
   const overlaps: OverlapPair[] = [];
   let globalMinDist: number | null = null;
+  const warnThreshold = config.overlapThresholdM ?? OVERLAP_WARNING_THRESHOLD_M;
+  const dangerThreshold =
+    warnThreshold === OVERLAP_WARNING_THRESHOLD_M
+      ? OVERLAP_DANGER_THRESHOLD_M
+      : Number((warnThreshold * 0.85).toFixed(2));
 
   if (activePlants.length >= 2) {
     const queryRadius = Math.max(
-      OVERLAP_WARNING_THRESHOLD_M + 0.5,
+      warnThreshold + 0.5,
       Math.max(resolved.plantSpacingM, resolved.rowSpacingM) * 1.45,
     );
     const spatialGrid = new SpatialHashGrid<{ idx: number; node: PlantNode; pos: Point2D }>(
@@ -686,9 +704,9 @@ export function computePlantingLayout(
           b.nearestNeighborDistM = dist;
         }
 
-        if (dist < OVERLAP_WARNING_THRESHOLD_M) {
+        if (dist < warnThreshold) {
           const severity: Exclude<OverlapSeverity, 'none'> =
-            dist < OVERLAP_DANGER_THRESHOLD_M ? 'danger' : 'warning';
+            dist < dangerThreshold ? 'danger' : 'warning';
           overlaps.push({
             plantAKey: a.slotKey,
             plantBKey: b.slotKey,

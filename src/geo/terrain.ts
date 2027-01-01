@@ -1,3 +1,4 @@
+import { sampleDemRelativeElevation } from './elevationDem';
 import type {
   LocalFrame,
   Point2D,
@@ -14,9 +15,11 @@ const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
 export const DEFAULT_SLOPE_CONFIG: TerrainSlopeConfig = {
+  mode: 'manual',
   slopeDeg: 0,
   fallAzimuthDeg: 180, // Caída hacia el Sur por defecto
   roofMode: 'parallel',
+  demGrid: null,
 };
 
 export const DEFAULT_SOLAR_CONFIG: SolarConfig = {
@@ -68,8 +71,31 @@ export function getDownhillVectorLocal(fallAzimuthDeg: number, frame: LocalFrame
 }
 
 /**
+ * Devuelve la pendiente efectiva (grados) y azimut de caída del agua según modo DEM o Manual.
+ */
+export function getEffectiveSlopeStats(slope: TerrainSlopeConfig): {
+  slopeDeg: number;
+  fallAzimuthDeg: number;
+  isDemActive: boolean;
+} {
+  if (slope.mode === 'dem' && slope.demGrid) {
+    return {
+      slopeDeg: slope.demGrid.estimatedSlopeDeg,
+      fallAzimuthDeg: slope.demGrid.estimatedFallAzimuthDeg,
+      isDemActive: true,
+    };
+  }
+  return {
+    slopeDeg: slope.slopeDeg,
+    fallAzimuthDeg: slope.fallAzimuthDeg,
+    isDemActive: false,
+  };
+}
+
+/**
  * Elevación del terreno en metros (Y arriba en 3D) respecto a `refPoint` (centroide del lote).
- * Positivo cuesta arriba, negativo cuesta abajo en la dirección de caída del agua.
+ * Usa interpolación bilineal sobre el DEM real de Open-Meteo cuando mode === 'dem',
+ * o plano inclinado manual en caso contrario.
  */
 export function getTerrainElevation(
   point: Point2D,
@@ -77,6 +103,9 @@ export function getTerrainElevation(
   frame: LocalFrame,
   slope: TerrainSlopeConfig,
 ): number {
+  if (slope.mode === 'dem' && slope.demGrid) {
+    return sampleDemRelativeElevation(point, slope.demGrid);
+  }
   if (slope.slopeDeg <= 0.01) return 0;
   const down = getDownhillVectorLocal(slope.fallAzimuthDeg, frame);
   const projDownhill = (point.x - refPoint.x) * down.x + (point.y - refPoint.y) * down.y;
@@ -92,7 +121,8 @@ export function getMaxTerrainElevation(
   frame: LocalFrame,
   slope: TerrainSlopeConfig,
 ): number {
-  if (slope.slopeDeg <= 0.01 || polygon.length === 0) return 0;
+  const isDem = slope.mode === 'dem' && Boolean(slope.demGrid);
+  if ((!isDem && slope.slopeDeg <= 0.01) || polygon.length === 0) return 0;
   let maxY = -Infinity;
   for (const pt of polygon) {
     const y = getTerrainElevation(pt, refPoint, frame, slope);
@@ -112,7 +142,8 @@ export function getRoofElevation(
   slope: TerrainSlopeConfig,
   canopyHeightM: number,
 ): number {
-  if (slope.slopeDeg <= 0.01) return canopyHeightM;
+  const isDem = slope.mode === 'dem' && Boolean(slope.demGrid);
+  if (!isDem && slope.slopeDeg <= 0.01) return canopyHeightM;
   if (slope.roofMode === 'level') {
     return maxGroundY + canopyHeightM;
   }
@@ -138,14 +169,14 @@ export function assessRowErosionRisk(
   frame: LocalFrame,
   slope: TerrainSlopeConfig,
 ): ErosionAssessment {
-  const down = getDownhillVectorLocal(slope.fallAzimuthDeg, frame);
-  // Vector perpendicular a la caída del agua (curva a nivel)
+  const eff = getEffectiveSlopeStats(slope);
+  const down = getDownhillVectorLocal(eff.fallAzimuthDeg, frame);
   let contourDeg = Math.atan2(down.x, -down.y) * RAD_TO_DEG;
   while (contourDeg > 90) contourDeg -= 180;
   while (contourDeg < -90) contourDeg += 180;
   const recommendedContourRowAngleDeg = Math.round(contourDeg);
 
-  if (slope.slopeDeg < 6) {
+  if (eff.slopeDeg < 6) {
     return {
       hasRisk: false,
       severity: 'none',
@@ -279,8 +310,9 @@ export function computeSolarExposureSummary(
   ];
 
   // Normal unitaria del terreno inclinado (Y arriba en 3D)
-  const down = getDownhillVectorLocal(slope.fallAzimuthDeg, frame);
-  const tanSlope = Math.tan(slope.slopeDeg * DEG_TO_RAD);
+  const eff = getEffectiveSlopeStats(slope);
+  const down = getDownhillVectorLocal(eff.fallAzimuthDeg, frame);
+  const tanSlope = Math.tan(eff.slopeDeg * DEG_TO_RAD);
   const nLen = Math.hypot(down.x * tanSlope, 1, down.y * tanSlope) || 1;
   const terrainNormal = {
     x: (down.x * tanSlope) / nLen,

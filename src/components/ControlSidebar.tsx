@@ -28,7 +28,7 @@ import {
   type TerrainSlopeConfig,
   type TriangulationInput,
 } from '../geo';
-import type { PlantNode, PlantingConfig, PlantingLayoutResult } from '../layout';
+import type { CropProfile, PlantNode, PlantingConfig, PlantingLayoutResult } from '../layout';
 import type { StructureConfig, TrellisStructureSummary } from '../structure';
 import { PlantLayoutPanel } from './PlantLayoutPanel';
 import { RealismPanel } from './RealismPanel';
@@ -56,10 +56,13 @@ interface ControlSidebarProps {
   onApplyTriangulation: (input: TriangulationInput) => { ok: boolean; error?: string };
   isFrameAlignedToP1P2: boolean;
   onRealignFrameToP1P2: () => void;
-  // Siembra (Paso 2)
+  // Siembra (Paso 2 + Catálogo de cultivos)
   plantingConfig: PlantingConfig;
   plantingLayout: PlantingLayoutResult;
   selectedPlant: PlantNode | null;
+  customCrops: CropProfile[];
+  onSelectCropProfile: (profile: CropProfile) => void;
+  onAddCustomCrop: (profile: CropProfile) => void;
   onChangePlantingConfig: (patch: Partial<PlantingConfig>) => void;
   onTogglePlantActive: (slotKey: string) => void;
   onNudgePlant: (slotKey: string, dxM: number, dyM: number) => void;
@@ -71,9 +74,12 @@ interface ControlSidebarProps {
   selectedPostId: string | null;
   onSelectPost: (postId: string | null) => void;
   onChangeStructureConfig: (patch: Partial<StructureConfig>) => void;
-  // Realismo de terreno (Paso 5)
+  // Realismo de terreno (Paso 5 + DEM Open-Meteo)
   slopeConfig: TerrainSlopeConfig;
   onChangeSlopeConfig: (patch: Partial<TerrainSlopeConfig>) => void;
+  onFetchOpenMeteoDem: () => void;
+  demLoading: boolean;
+  demError: string | null;
   erosion: ErosionAssessment;
   onAlignRowsToContour: (recommendedAngleDeg: number) => void;
   obstacles: TerrainObstacle[];
@@ -115,6 +121,9 @@ export function ControlSidebar({
   plantingConfig,
   plantingLayout,
   selectedPlant,
+  customCrops,
+  onSelectCropProfile,
+  onAddCustomCrop,
   onChangePlantingConfig,
   onTogglePlantActive,
   onNudgePlant,
@@ -127,6 +136,9 @@ export function ControlSidebar({
   onChangeStructureConfig,
   slopeConfig,
   onChangeSlopeConfig,
+  onFetchOpenMeteoDem,
+  demLoading,
+  demError,
   erosion,
   onAlignRowsToContour,
   obstacles,
@@ -252,6 +264,9 @@ export function ControlSidebar({
           <RealismPanel
             slopeConfig={slopeConfig}
             onChangeSlopeConfig={onChangeSlopeConfig}
+            onFetchOpenMeteoDem={onFetchOpenMeteoDem}
+            demLoading={demLoading}
+            demError={demError}
             erosion={erosion}
             onAlignRowsToContour={onAlignRowsToContour}
             minPostLengthM={structure.stats.minPostLengthM}
@@ -287,6 +302,9 @@ export function ControlSidebar({
             config={plantingConfig}
             layout={plantingLayout}
             selectedPlant={selectedPlant}
+            customCrops={customCrops}
+            onSelectCropProfile={onSelectCropProfile}
+            onAddCustomCrop={onAddCustomCrop}
             onChangeConfig={onChangePlantingConfig}
             onTogglePlantActive={onTogglePlantActive}
             onNudgePlant={onNudgePlant}

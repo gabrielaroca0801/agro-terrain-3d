@@ -3,6 +3,7 @@ import { AlertTriangle, Eye, EyeOff, Maximize2, Minus, Plus, RotateCcw, X } from
 import {
   formatCardinalFromAzimuth,
   getDownhillVectorLocal,
+  getEffectiveSlopeStats,
   getTrueNorthVector,
   type LocalFrame,
   type ObstacleKind,
@@ -360,9 +361,10 @@ export function PlotCanvas2D({
 
   const trueNorth = useMemo(() => getTrueNorthVector(frame), [frame]);
   const northRotationDeg = (Math.atan2(trueNorth.y, trueNorth.x) * 180) / Math.PI + 90;
+  const effectiveSlope = useMemo(() => getEffectiveSlopeStats(slopeConfig), [slopeConfig]);
   const downhillVec = useMemo(
-    () => getDownhillVectorLocal(slopeConfig.fallAzimuthDeg, frame),
-    [frame, slopeConfig.fallAzimuthDeg],
+    () => getDownhillVectorLocal(effectiveSlope.fallAzimuthDeg, frame),
+    [effectiveSlope.fallAzimuthDeg, frame],
   );
   const downhillRotationDeg = (Math.atan2(downhillVec.y, downhillVec.x) * 180) / Math.PI + 90;
 
@@ -1564,7 +1566,7 @@ export function PlotCanvas2D({
           </span>
         </div>
 
-        {slopeConfig.slopeDeg > 0 && (
+        {effectiveSlope.slopeDeg > 0.5 && (
           <div className="flex flex-col items-center rounded-xl border border-sky-200 bg-sky-50/95 px-2.5 py-1.5 shadow-xs backdrop-blur-xs">
             <svg viewBox="-22 -22 44 44" className="h-8 w-8">
               <circle cx="0" cy="0" r="18" fill="#ffffff" stroke="#7dd3fc" strokeWidth="1.2" />
@@ -1574,7 +1576,8 @@ export function PlotCanvas2D({
               </g>
             </svg>
             <span className="font-mono-tabular text-[9.5px] font-bold text-sky-900">
-              Agua {slopeConfig.slopeDeg}° {formatCardinalFromAzimuth(slopeConfig.fallAzimuthDeg)}
+              {effectiveSlope.isDemActive ? 'DEM' : 'Agua'} {effectiveSlope.slopeDeg.toFixed(0)}°{' '}
+              {formatCardinalFromAzimuth(effectiveSlope.fallAzimuthDeg)}
             </span>
           </div>
         )}

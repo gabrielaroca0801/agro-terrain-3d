@@ -140,12 +140,19 @@ export function computeStakingTable(
   }
 
   const activePlants = layout.plants.filter((p) => p.active);
+  const customCropLabel =
+    layout.config.cropZoneMode === 'split_blocks' ? null : layout.config.cropName;
   for (const plant of activePlants) {
     const proj = projectPoint(plant.pos);
     rows.push({
       id: plant.code,
       category: 'plant',
-      typeLabel: plant.species === 'maracuya' ? 'Planta maracuyá' : 'Planta granadilla',
+      typeLabel:
+        customCropLabel
+          ? `Planta ${customCropLabel}`
+          : plant.species === 'maracuya'
+            ? 'Planta maracuyá'
+            : 'Planta granadilla',
       detail: `Surco ${plant.rowIndex + 1}${plant.isMoved ? ` · +${plant.manualShiftCm}cm` : ''}`,
       avanceBaselineM: proj.avanceBaselineM,
       entradaPerpM: proj.entradaPerpM,
@@ -200,9 +207,12 @@ export function computeBillOfMaterials(
   // Aproximadamente 180 grapas de 1.5" por kilogramo
   const staplesApproxKg = staplesCount / 180;
 
-  // Piola agrícola para guiar cada plántula activa: altura techo + 0.65 m (nudos base y techo) + 10%
+  // Piola agrícola para guiar cada plántula activa (0 si es cultivo sin estructura de alambre)
   const activePlantsCount = layout.stats.activeCount;
-  const twinePerPlantM = config.canopyHeightM + 0.65;
+  const usesWireStructure =
+    (config.supportSystem ?? layout.config.supportSystem ?? 'trellis') === 'trellis' ||
+    (config.supportSystem ?? layout.config.supportSystem ?? 'trellis') === 'espaldera';
+  const twinePerPlantM = usesWireStructure ? config.canopyHeightM + 0.65 : 0;
   const twineNetM = activePlantsCount * twinePerPlantM;
   const twineWithWasteM = twineNetM * 1.1;
 
@@ -222,11 +232,192 @@ export function computeBillOfMaterials(
     wire1416WithWasteM,
     wire1416ApproxKg,
     anchorsCount: stats.totalAnchors,
-    staplesCount,
-    staplesApproxKg,
+    staplesCount: usesWireStructure ? staplesCount : 0,
+    staplesApproxKg: usesWireStructure ? staplesApproxKg : 0,
     activePlantsCount,
     twineNetM,
     twineWithWasteM,
+  };
+}
+
+export type CurrencyCode = 'COP' | 'USD';
+
+export interface BudgetUnitPrices {
+  heavyPost: number;
+  mediumPost: number;
+  wire12Roll: number;
+  wire1416Roll: number;
+  anchor: number;
+  staplesKg: number;
+  twineRoll: number;
+  seedling: number;
+  laborDay: number;
+}
+
+export const COP_PER_USD = 4100;
+
+export const DEFAULT_UNIT_PRICES_COP: BudgetUnitPrices = {
+  heavyPost: 32000,
+  mediumPost: 22000,
+  wire12Roll: 185000, // Rollo 25 kg (~528 m)
+  wire1416Roll: 175000, // Rollo 25 kg (~1.135 m)
+  anchor: 12000,
+  staplesKg: 14000,
+  twineRoll: 12000, // Rollo 100 m piola agrícola
+  seedling: 3500,
+  laborDay: 65000, // Jornal rural Cauca
+};
+
+export const DEFAULT_UNIT_PRICES_USD: BudgetUnitPrices = {
+  heavyPost: 8.0,
+  mediumPost: 5.5,
+  wire12Roll: 45.0,
+  wire1416Roll: 42.5,
+  anchor: 3.0,
+  staplesKg: 3.5,
+  twineRoll: 3.0,
+  seedling: 0.9,
+  laborDay: 16.0,
+};
+
+export type BudgetItemKey = keyof BudgetUnitPrices;
+
+export interface BudgetLineItem {
+  key: BudgetItemKey;
+  label: string;
+  spec: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+}
+
+export interface ProjectBudgetSummary {
+  currency: CurrencyCode;
+  items: BudgetLineItem[];
+  totalCost: number;
+  costPerPlant: number;
+  costPerM2: number;
+  estimatedLaborDays: number;
+}
+
+/**
+ * Calcula el presupuesto económico estimado del montaje en COP o USD a partir del BOM real.
+ */
+export function computeProjectBudget(
+  bom: BillOfMaterials,
+  areaM2: number,
+  currency: CurrencyCode,
+  prices: BudgetUnitPrices,
+): ProjectBudgetSummary {
+  const wire12Rolls = bom.wire12WithWasteM > 1 ? Math.max(1, Math.ceil(bom.wire12ApproxKg / 25)) : 0;
+  const wire1416Rolls =
+    bom.wire1416WithWasteM > 1 ? Math.max(1, Math.ceil(bom.wire1416ApproxKg / 25)) : 0;
+  const staplesKg = bom.staplesCount > 0 ? Math.max(1, Math.ceil(bom.staplesApproxKg)) : 0;
+  const twineRolls = bom.twineWithWasteM > 1 ? Math.max(1, Math.ceil(bom.twineWithWasteM / 100)) : 0;
+
+  // Jornales estimados: ahoyado/postes + tendido de alambres + siembra de plántulas
+  const estimatedLaborDays = Math.max(
+    1,
+    Math.ceil(
+      bom.totalPostsCount / 8 +
+        (bom.wire12WithWasteM + bom.wire1416WithWasteM) / 450 +
+        bom.activePlantsCount / 40,
+    ),
+  );
+
+  const rawItems: Omit<BudgetLineItem, 'subtotal'>[] = [
+    {
+      key: 'heavyPost',
+      label: 'Postes gruesos (esquinas y cabeceras)',
+      spec: `Ø 15–16 cm × ${bom.postTotalLengthM.toFixed(2)} m`,
+      unit: 'und.',
+      quantity: bom.heavyPostsCount,
+      unitPrice: prices.heavyPost,
+    },
+    {
+      key: 'mediumPost',
+      label: 'Postes medianos (internos y perimetrales)',
+      spec: `Ø 11–13 cm × ${bom.postTotalLengthM.toFixed(2)} m`,
+      unit: 'und.',
+      quantity: bom.mediumPostsCount,
+      unitPrice: prices.mediumPost,
+    },
+    {
+      key: 'wire12Roll',
+      label: 'Rollos alambre galv. cal. 12 (25 kg)',
+      spec: `${Math.ceil(bom.wire12WithWasteM)} m (+10%) · ~${bom.wire12ApproxKg.toFixed(1)} kg`,
+      unit: 'rollo',
+      quantity: wire12Rolls,
+      unitPrice: prices.wire12Roll,
+    },
+    {
+      key: 'wire1416Roll',
+      label: 'Rollos alambre cal. 14/16 techo (25 kg)',
+      spec: `${Math.ceil(bom.wire1416WithWasteM)} m (+10%) · ~${bom.wire1416ApproxKg.toFixed(1)} kg`,
+      unit: 'rollo',
+      quantity: wire1416Rolls,
+      unitPrice: prices.wire1416Roll,
+    },
+    {
+      key: 'anchor',
+      label: 'Anclajes / muertos para tensores',
+      spec: 'Bloques enterrados + amarre',
+      unit: 'und.',
+      quantity: bom.anchorsCount,
+      unitPrice: prices.anchor,
+    },
+    {
+      key: 'staplesKg',
+      label: 'Grapas galvanizadas 1.5"',
+      spec: `~${bom.staplesCount} grapas (+15% repuesto)`,
+      unit: 'kg',
+      quantity: staplesKg,
+      unitPrice: prices.staplesKg,
+    },
+    {
+      key: 'twineRoll',
+      label: 'Piola / fibra agrícola guía (100 m)',
+      spec: `${Math.ceil(bom.twineWithWasteM)} m (+10% nudos)`,
+      unit: 'rollo',
+      quantity: twineRolls,
+      unitPrice: prices.twineRoll,
+    },
+    {
+      key: 'seedling',
+      label: 'Plántulas de vivero',
+      spec: `${bom.activePlantsCount} plantas activas en diseño`,
+      unit: 'und.',
+      quantity: bom.activePlantsCount,
+      unitPrice: prices.seedling,
+    },
+    {
+      key: 'laborDay',
+      label: 'Jornales estimados (trazado, montaje y siembra)',
+      spec: 'Mano de obra en campo',
+      unit: 'jornal',
+      quantity: estimatedLaborDays,
+      unitPrice: prices.laborDay,
+    },
+  ];
+
+  const items: BudgetLineItem[] = rawItems.map((it) => ({
+    ...it,
+    subtotal: Number((it.quantity * it.unitPrice).toFixed(2)),
+  }));
+
+  const totalCost = Number(items.reduce((sum, it) => sum + it.subtotal, 0).toFixed(2));
+  const costPerPlant =
+    bom.activePlantsCount > 0 ? Number((totalCost / bom.activePlantsCount).toFixed(2)) : 0;
+  const costPerM2 = areaM2 > 0 ? Number((totalCost / areaM2).toFixed(2)) : 0;
+
+  return {
+    currency,
+    items,
+    totalCost,
+    costPerPlant,
+    costPerM2,
+    estimatedLaborDays,
   };
 }
 
