@@ -19,7 +19,7 @@ export interface Point2D {
   y: number;
 }
 
-export type VertexId = 'P1' | 'P2' | 'P3' | 'P4';
+export type VertexId = string;
 
 export interface GpsVertexSeed {
   id: VertexId;
@@ -108,6 +108,8 @@ export interface PolygonMetrics {
   diagonals: DiagonalMetrics[];
   isConvex: boolean;
   isSelfIntersecting: boolean;
+  /** Puntos exactos de cruce detectados por `turf.kinks` proyectados en metros locales */
+  kinkPointsLocal: Point2D[];
   angleSumDeg: number;
   bounds: BoundingBox2D;
 }

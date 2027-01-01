@@ -70,12 +70,6 @@ export const PrintablePlanSvg = forwardRef<SVGSVGElement, PrintablePlanSvgProps>
     const { scale, toSvg } = transform;
     const svgVerts = vertices.map((v) => toSvg(v.pos));
     const polyAttr = svgVerts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    const insetAttr = plantingLayout.insetPolygon
-      .map((p) => {
-        const s = toSvg(p);
-        return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
-      })
-      .join(' ');
 
     const isClockwise = metrics.signedArea >= 0;
     const trueNorth = getTrueNorthVector(frame);
@@ -151,16 +145,26 @@ export const PrintablePlanSvg = forwardRef<SVGSVGElement, PrintablePlanSvgProps>
           strokeLinejoin="round"
         />
 
-        {/* Zona efectiva de siembra (retiro perimetral) */}
-        {plantingLayout.insetPolygon.length >= 3 && (
-          <polygon
-            points={insetAttr}
-            fill="none"
-            stroke="#0d9488"
-            strokeWidth="1.1"
-            strokeDasharray="5 4"
-          />
-        )}
+        {/* Zona(s) efectiva(s) de siembra (turf.buffer negativo) */}
+        {plantingLayout.insetPolygons.map((ring, rIdx) => {
+          if (ring.length < 3) return null;
+          const attr = ring
+            .map((p) => {
+              const s = toSvg(p);
+              return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+            })
+            .join(' ');
+          return (
+            <polygon
+              key={`pr-inset-${rIdx}`}
+              points={attr}
+              fill="none"
+              stroke="#0d9488"
+              strokeWidth="1.1"
+              strokeDasharray="5 4"
+            />
+          );
+        })}
 
         {/* Tensores / vientos diagonales */}
         <g>

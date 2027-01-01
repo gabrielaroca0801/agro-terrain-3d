@@ -5,8 +5,10 @@ import {
   Crosshair,
   MapPin,
   Mountain,
+  Pentagon,
   Ruler,
   SlidersHorizontal,
+  Sparkles,
   Sprout,
   Triangle,
 } from 'lucide-react';
@@ -37,7 +39,10 @@ export type SidebarTab = 'realism' | 'structure' | 'layout' | 'terrain';
 interface ControlSidebarProps {
   activeTab: SidebarTab;
   onChangeTab: (tab: SidebarTab) => void;
-  // Terreno (Paso 1)
+  // Terreno (Paso 1 + Universal N vértices)
+  isSotaraExample: boolean;
+  onOpenDefineTerrain: () => void;
+  onLoadSotaraExample: () => void;
   vertices: PlotVertex[];
   metrics: PolygonMetrics;
   rawAreaM2: number;
@@ -91,6 +96,9 @@ type CoordTab = 'local' | 'gps';
 export function ControlSidebar({
   activeTab,
   onChangeTab,
+  isSotaraExample,
+  onOpenDefineTerrain,
+  onLoadSotaraExample,
   vertices,
   metrics,
   rawAreaM2,
@@ -287,15 +295,37 @@ export function ControlSidebar({
           />
         ) : (
           <div className="space-y-4">
-            {/* Alerta de geometría si el polígono se cruza */}
+            {/* Accesos rápidos a Definir Terreno Universal (N vértices) y Ejemplo Sotará */}
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={onOpenDefineTerrain}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-800"
+              >
+                <Pentagon className="h-3.5 w-3.5" />
+                <span>Definir Terreno ({vertices.length} pts)</span>
+              </button>
+              {!isSotaraExample && (
+                <button
+                  type="button"
+                  onClick={onLoadSotaraExample}
+                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Sotará</span>
+                </button>
+              )}
+            </div>
+
+            {/* Alerta de geometría si el polígono se cruza (turf.kinks) */}
             {metrics.isSelfIntersecting && (
-              <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+              <div className="flex items-start gap-2.5 rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-900">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
                 <div>
-                  <p className="font-semibold">Aristas cruzadas (auto-intersección)</p>
-                  <p className="mt-0.5 text-red-700">
-                    Arrastra los vértices para mantener el orden horario P1 → P2 → P3 → P4 sin
-                    cruces.
+                  <p className="font-bold">Cruce de bordes detectado (turf.kinks)</p>
+                  <p className="mt-0.5 text-red-800">
+                    Arrastra los vértices o reordénalos en &quot;Definir Terreno&quot; para eliminar el
+                    cruce.
                   </p>
                 </div>
               </div>
@@ -367,8 +397,9 @@ export function ControlSidebar({
               )}
             </section>
 
-            {/* 2. Control específico de desplazamiento para P4 (Foto 3) */}
-            <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
+            {/* 2. Control específico de desplazamiento para P4 (solo en el lote piloto Sotará) */}
+            {isSotaraExample && vertices.length === 4 && (
+              <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <SlidersHorizontal className="h-4 w-4 text-amber-700" />
@@ -440,6 +471,7 @@ export function ControlSidebar({
                 ))}
               </div>
             </section>
+            )}
 
             {/* 3. Lados y ajuste con decámetro */}
             <section className="rounded-xl border border-slate-200 bg-white p-3.5">
@@ -450,14 +482,16 @@ export function ControlSidebar({
                     Lados y Decámetro
                   </h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowTriangulation((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-800"
-                >
-                  <Triangle className="h-3 w-3" />
-                  <span>{showTriangulation ? 'Ocultar triangulación' : 'Triangulación'}</span>
-                </button>
+                {vertices.length === 4 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTriangulation((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-800"
+                  >
+                    <Triangle className="h-3 w-3" />
+                    <span>{showTriangulation ? 'Ocultar triangulación' : 'Triangulación'}</span>
+                  </button>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -513,7 +547,7 @@ export function ControlSidebar({
                 ))}
               </div>
 
-              {showTriangulation && (
+              {showTriangulation && vertices.length === 4 && (
                 <form
                   onSubmit={handleTriangulationSubmit}
                   className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3"

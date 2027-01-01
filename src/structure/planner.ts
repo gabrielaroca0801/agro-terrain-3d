@@ -279,19 +279,28 @@ export function computeTrellisStructure(
     const hits = intersectInfiniteLineWithPolygon(anchorPt, uDir, polygon);
     if (hits.length < 2) continue;
 
-    const startHit = hits[0];
-    const endHit = hits[hits.length - 1];
-    if (distance2D(startHit.point, endHit.point) < 1.0) continue;
+    // Emparejar intersecciones consecutivas cuyo punto medio esté dentro del polígono
+    // (soporta terrenos cóncavos en forma de "L" o "U" sin cruzar patios vacíos)
+    for (let h = 0; h < hits.length - 1; h++) {
+      const startHit = hits[h];
+      const endHit = hits[h + 1];
+      if (distance2D(startHit.point, endHit.point) < 1.0) continue;
+      const midPt = {
+        x: (startHit.point.x + endHit.point.x) * 0.5,
+        y: (startHit.point.y + endHit.point.y) * 0.5,
+      };
+      if (!isPointInPolygon(midPt, polygon)) continue;
 
-    const startPost = findOrAddHeaderPost(startHit, row.rowIndex, { x: -uDir.x, y: -uDir.y });
-    const endPost = findOrAddHeaderPost(endHit, row.rowIndex, { x: uDir.x, y: uDir.y });
+      const startPost = findOrAddHeaderPost(startHit, row.rowIndex, { x: -uDir.x, y: -uDir.y });
+      const endPost = findOrAddHeaderPost(endHit, row.rowIndex, { x: uDir.x, y: uDir.y });
 
-    if (startPost.tempId !== endPost.tempId) {
-      rowEndpointsList.push({
-        rowIndex: row.rowIndex,
-        startPost,
-        endPost,
-      });
+      if (startPost.tempId !== endPost.tempId) {
+        rowEndpointsList.push({
+          rowIndex: row.rowIndex,
+          startPost,
+          endPost,
+        });
+      }
     }
   }
 
@@ -624,51 +633,51 @@ export function computeTrellisStructure(
   }
 
   let meshSeq = 0;
-  // Líneas paralelas a los surcos cada 60 cm
+  // Líneas paralelas a los surcos cada 60 cm (soporta terrenos cóncavos L/U con múltiples tramos)
   for (let v = vMin + meshStep * 0.5; v < vMax; v += meshStep) {
     const origin: Point2D = { x: v * vDir.x, y: v * vDir.y };
     const hits = intersectInfiniteLineWithPolygon(origin, uDir, polygon);
-    if (hits.length >= 2) {
-      const a = hits[0].point;
-      const b = hits[hits.length - 1].point;
+    for (let h = 0; h < hits.length - 1; h++) {
+      const a = hits[h].point;
+      const b = hits[h + 1].point;
       const len = distance2D(a, b);
-      if (len > 0.3) {
-        secondaryWires.push({
-          id: `M14-${++meshSeq}`,
-          kind: 'secondary_mesh',
-          from: a,
-          to: b,
-          gaugeBwg: 14,
-          lengthM: len,
-          carriedLoadKg: 0,
-          estimatedTensionKgf: 0,
-          status: 'ok',
-        });
-      }
+      if (len <= 0.3) continue;
+      if (!isPointInPolygon({ x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }, polygon)) continue;
+      secondaryWires.push({
+        id: `M14-${++meshSeq}`,
+        kind: 'secondary_mesh',
+        from: a,
+        to: b,
+        gaugeBwg: 14,
+        lengthM: len,
+        carriedLoadKg: 0,
+        estimatedTensionKgf: 0,
+        status: 'ok',
+      });
     }
   }
 
-  // Líneas transversales a los surcos cada 60 cm
+  // Líneas transversales a los surcos cada 60 cm (soporta terrenos cóncavos L/U)
   for (let u = uMin + meshStep * 0.5; u < uMax; u += meshStep) {
     const origin: Point2D = { x: u * uDir.x, y: u * uDir.y };
     const hits = intersectInfiniteLineWithPolygon(origin, vDir, polygon);
-    if (hits.length >= 2) {
-      const a = hits[0].point;
-      const b = hits[hits.length - 1].point;
+    for (let h = 0; h < hits.length - 1; h++) {
+      const a = hits[h].point;
+      const b = hits[h + 1].point;
       const len = distance2D(a, b);
-      if (len > 0.3) {
-        secondaryWires.push({
-          id: `M14-${++meshSeq}`,
-          kind: 'secondary_mesh',
-          from: a,
-          to: b,
-          gaugeBwg: 16,
-          lengthM: len,
-          carriedLoadKg: 0,
-          estimatedTensionKgf: 0,
-          status: 'ok',
-        });
-      }
+      if (len <= 0.3) continue;
+      if (!isPointInPolygon({ x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 }, polygon)) continue;
+      secondaryWires.push({
+        id: `M14-${++meshSeq}`,
+        kind: 'secondary_mesh',
+        from: a,
+        to: b,
+        gaugeBwg: 16,
+        lengthM: len,
+        carriedLoadKg: 0,
+        estimatedTensionKgf: 0,
+        status: 'ok',
+      });
     }
   }
 

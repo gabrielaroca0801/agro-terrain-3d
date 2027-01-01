@@ -48,6 +48,7 @@ function runSyncCompute(params: UseAgroComputeParams): AgroComputeState {
     params.plantingConfig,
     params.plantOverrides,
     params.obstacles,
+    params.frame,
   );
   const structure = computeTrellisStructure(params.polygon, plantingLayout, params.structureConfig, {
     obstacles: params.obstacles,

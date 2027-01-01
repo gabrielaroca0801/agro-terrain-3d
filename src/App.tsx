@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ControlSidebar,
+  DefineTerrainModal,
   HeaderBar,
   PlotCanvas2D,
   SatelliteMap2D,
@@ -26,6 +27,7 @@ import {
   polygonArea,
   reconstructQuadFromSidesAndDiagonal,
   type GpsCoord,
+  type GpsVertexSeed,
   type LocalFrame,
   type ObstacleKind,
   type PlotVertex,
@@ -53,6 +55,9 @@ interface SavedProjectConfig {
   project: string;
   exportedAt: string;
   state: {
+    plotName?: string;
+    isSotaraExample?: boolean;
+    vertexSeeds?: GpsVertexSeed[];
     frame: LocalFrame;
     baseLocalPoints: Point2D[];
     p4SouthOffsetM: number;
@@ -68,16 +73,23 @@ interface SavedProjectConfig {
 }
 
 function createInitialGeoState(): {
+  plotName: string;
+  isSotaraExample: boolean;
+  vertexSeeds: GpsVertexSeed[];
   frame: LocalFrame;
   baseLocalPoints: Point2D[];
   p4SouthOffsetM: number;
 } {
-  const frame = createLocalFrame(
-    SOTARA_DEFAULT_VERTICES[0].gps,
-    SOTARA_DEFAULT_VERTICES[1].gps,
-  );
-  const baseLocalPoints = SOTARA_DEFAULT_VERTICES.map((v) => gpsToLocal(v.gps, frame));
+  const vertexSeeds: GpsVertexSeed[] = SOTARA_DEFAULT_VERTICES.map((v) => ({
+    ...v,
+    gps: { ...v.gps },
+  }));
+  const frame = createLocalFrame(vertexSeeds[0].gps, vertexSeeds[1].gps);
+  const baseLocalPoints = vertexSeeds.map((v) => gpsToLocal(v.gps, frame));
   return {
+    plotName: SOTARA_PLOT_METADATA.name,
+    isSotaraExample: true,
+    vertexSeeds,
     frame,
     baseLocalPoints,
     p4SouthOffsetM: SOTARA_PLOT_METADATA.defaultP4SouthOffsetM,
@@ -123,12 +135,16 @@ function createObstacleRecord(
 export function App() {
   const initial = useMemo(() => createInitialGeoState(), []);
 
-  // Estado geográfico (Paso 1)
+  // Estado geográfico universal de N vértices (3 a 100+ puntos)
+  const [plotName, setPlotName] = useState<string>(initial.plotName);
+  const [isSotaraExample, setIsSotaraExample] = useState<boolean>(initial.isSotaraExample);
+  const [vertexSeeds, setVertexSeeds] = useState<GpsVertexSeed[]>(initial.vertexSeeds);
   const [frame, setFrame] = useState<LocalFrame>(initial.frame);
   const [baseLocalPoints, setBaseLocalPoints] = useState<Point2D[]>(initial.baseLocalPoints);
   const [p4SouthOffsetM, setP4SouthOffsetM] = useState<number>(initial.p4SouthOffsetM);
   const [selectedVertexIndex, setSelectedVertexIndex] = useState<number | null>(null);
   const [isTapeCalibrated, setIsTapeCalibrated] = useState(false);
+  const [isDefineTerrainOpen, setIsDefineTerrainOpen] = useState(false);
 
   // Estado de distribución agronómica (Paso 2)
   const [plantingConfig, setPlantingConfig] = useState<PlantingConfig>(DEFAULT_PLANTING_CONFIG);
@@ -180,23 +196,25 @@ export function App() {
   }, [isSunPlaying]);
 
   const rawGpsLocalPoints = useMemo(
-    () => SOTARA_DEFAULT_VERTICES.map((v) => gpsToLocal(v.gps, frame)),
-    [frame],
+    () => vertexSeeds.map((v) => gpsToLocal(v.gps, frame)),
+    [frame, vertexSeeds],
   );
   const rawAreaM2 = useMemo(() => polygonArea(rawGpsLocalPoints), [rawGpsLocalPoints]);
 
   const effectiveLocalPoints = useMemo(
     () =>
       baseLocalPoints.map((pt, idx) =>
-        idx === 3 ? { x: pt.x, y: pt.y + p4SouthOffsetM } : pt,
+        isSotaraExample && idx === 3 && baseLocalPoints.length === 4
+          ? { x: pt.x, y: pt.y + p4SouthOffsetM }
+          : pt,
       ),
-    [baseLocalPoints, p4SouthOffsetM],
+    [baseLocalPoints, isSotaraExample, p4SouthOffsetM],
   );
 
   const vertices: PlotVertex[] = useMemo(
     () =>
-      SOTARA_DEFAULT_VERTICES.map((seed, idx) => {
-        const pos = effectiveLocalPoints[idx];
+      vertexSeeds.map((seed, idx) => {
+        const pos = effectiveLocalPoints[idx] ?? { x: 0, y: 0 };
         return {
           id: seed.id,
           shortLabel: seed.shortLabel,
@@ -206,17 +224,17 @@ export function App() {
           gps: localToGps(pos, frame),
         };
       }),
-    [effectiveLocalPoints, frame],
+    [effectiveLocalPoints, frame, vertexSeeds],
   );
 
   const metrics = useMemo(
     () =>
       computePolygonMetrics(
         effectiveLocalPoints,
-        SOTARA_DEFAULT_VERTICES.map((v) => v.id),
+        vertexSeeds.map((v) => v.id),
         frame,
       ),
-    [effectiveLocalPoints, frame],
+    [effectiveLocalPoints, frame, vertexSeeds],
   );
 
   // Cálculos pesados delegados al Web Worker (soporta >10.000 plantas sin congelar sliders)
@@ -260,14 +278,14 @@ export function App() {
       setBaseLocalPoints((prev) =>
         prev.map((pt, i) => {
           if (i !== idx) return pt;
-          if (idx === 3) {
+          if (isSotaraExample && idx === 3 && prev.length === 4) {
             return { x: nextPos.x, y: nextPos.y - p4SouthOffsetM };
           }
           return nextPos;
         }),
       );
     },
-    [p4SouthOffsetM],
+    [isSotaraExample, p4SouthOffsetM],
   );
 
   const handleUpdateVertexGps = useCallback(
@@ -283,12 +301,32 @@ export function App() {
       const updatedEffective = adjustEdgeLength(effectiveLocalPoints, edgeIdx, lengthM);
       setBaseLocalPoints(
         updatedEffective.map((pt, idx) =>
-          idx === 3 ? { x: pt.x, y: pt.y - p4SouthOffsetM } : pt,
+          isSotaraExample && idx === 3 && updatedEffective.length === 4
+            ? { x: pt.x, y: pt.y - p4SouthOffsetM }
+            : pt,
         ),
       );
     },
-    [effectiveLocalPoints, p4SouthOffsetM],
+    [effectiveLocalPoints, isSotaraExample, p4SouthOffsetM],
   );
+
+  const handleApplyCustomTerrain = useCallback((seeds: GpsVertexSeed[], nextName: string) => {
+    if (seeds.length < 3) return;
+    const nextFrame = createLocalFrame(seeds[0].gps, seeds[1].gps);
+    const nextLocal = seeds.map((s) => gpsToLocal(s.gps, nextFrame));
+    setPlotName(nextName);
+    setIsSotaraExample(false);
+    setVertexSeeds(seeds);
+    setFrame(nextFrame);
+    setBaseLocalPoints(nextLocal);
+    setP4SouthOffsetM(0);
+    setIsTapeCalibrated(false);
+    setPlantOverrides({});
+    setObstacles([]);
+    setSelectedVertexIndex(null);
+    setSelectedPlantKey(null);
+    setSelectedPostId(null);
+  }, []);
 
   const handleApplyTriangulation = useCallback(
     (input: TriangulationInput): { ok: boolean; error?: string } => {
@@ -447,6 +485,9 @@ export function App() {
 
   const handleResetAll = useCallback(() => {
     const fresh = createInitialGeoState();
+    setPlotName(fresh.plotName);
+    setIsSotaraExample(fresh.isSotaraExample);
+    setVertexSeeds(fresh.vertexSeeds);
     setFrame(fresh.frame);
     setBaseLocalPoints(fresh.baseLocalPoints);
     setP4SouthOffsetM(fresh.p4SouthOffsetM);
@@ -469,10 +510,13 @@ export function App() {
   const handleSaveConfigJson = useCallback(() => {
     const bom = computeBillOfMaterials(plantingLayout, structure);
     const payload: SavedProjectConfig & { summary: unknown } = {
-      schemaVersion: 2,
-      project: SOTARA_PLOT_METADATA.name,
+      schemaVersion: 3,
+      project: plotName,
       exportedAt: new Date().toISOString(),
       state: {
+        plotName,
+        isSotaraExample,
+        vertexSeeds,
         frame,
         baseLocalPoints,
         p4SouthOffsetM,
@@ -509,6 +553,7 @@ export function App() {
   }, [
     baseLocalPoints,
     frame,
+    isSotaraExample,
     isTapeCalibrated,
     metrics.areaM2,
     metrics.perimeterM,
@@ -517,11 +562,13 @@ export function App() {
     plantOverrides,
     plantingConfig,
     plantingLayout,
+    plotName,
     satAlignment,
     slopeConfig,
     solarConfig,
     structure,
     structureConfig,
+    vertexSeeds,
   ]);
 
   const handleLoadConfigJson = useCallback((file: File) => {
@@ -534,7 +581,7 @@ export function App() {
           !st ||
           !st.frame ||
           !Array.isArray(st.baseLocalPoints) ||
-          st.baseLocalPoints.length !== 4 ||
+          st.baseLocalPoints.length < 3 ||
           typeof st.p4SouthOffsetM !== 'number' ||
           !st.plantingConfig ||
           !st.structureConfig
@@ -542,6 +589,22 @@ export function App() {
           throw new Error('El archivo no tiene el formato de configuración de Agro Terrain 3D.');
         }
 
+        const loadedSeeds: GpsVertexSeed[] =
+          Array.isArray(st.vertexSeeds) && st.vertexSeeds.length === st.baseLocalPoints.length
+            ? st.vertexSeeds
+            : st.baseLocalPoints.length === 4
+              ? SOTARA_DEFAULT_VERTICES.map((v) => ({ ...v, gps: { ...v.gps } }))
+              : st.baseLocalPoints.map((pt, idx) => ({
+                  id: `P${idx + 1}`,
+                  shortLabel: `Vértice ${idx + 1}`,
+                  photoRef: `P${idx + 1}`,
+                  cardinalHint: `P${idx + 1}`,
+                  gps: localToGps(pt, st.frame),
+                }));
+
+        setPlotName(st.plotName ?? parsed.project ?? SOTARA_PLOT_METADATA.name);
+        setIsSotaraExample(st.isSotaraExample ?? st.baseLocalPoints.length === 4);
+        setVertexSeeds(loadedSeeds);
         setFrame(st.frame);
         setBaseLocalPoints(st.baseLocalPoints);
         setP4SouthOffsetM(st.p4SouthOffsetM);
@@ -587,6 +650,11 @@ export function App() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#f4f6f4] print:h-auto print:overflow-visible print:bg-white">
       <HeaderBar
+        plotName={plotName}
+        vertexCount={vertices.length}
+        isSotaraExample={isSotaraExample}
+        onOpenDefineTerrain={() => setIsDefineTerrainOpen(true)}
+        onLoadSotaraExample={handleResetAll}
         viewMode={viewMode}
         onChangeViewMode={setViewMode}
         showGrid={showGrid}
@@ -625,6 +693,9 @@ export function App() {
           <ControlSidebar
             activeTab={sidebarTab}
             onChangeTab={setSidebarTab}
+            isSotaraExample={isSotaraExample}
+            onOpenDefineTerrain={() => setIsDefineTerrainOpen(true)}
+            onLoadSotaraExample={handleResetAll}
             vertices={vertices}
             metrics={metrics}
             rawAreaM2={rawAreaM2}
@@ -788,6 +859,17 @@ export function App() {
           </section>
         </main>
       )}
+      <DefineTerrainModal
+        isOpen={isDefineTerrainOpen}
+        onClose={() => setIsDefineTerrainOpen(false)}
+        currentVertices={vertices}
+        currentPlotName={plotName}
+        currentAreaM2={metrics.areaM2}
+        activePlantsCount={plantingLayout.stats.activeCount}
+        totalPostsCount={structure.stats.totalPosts}
+        onApplyTerrain={handleApplyCustomTerrain}
+        onLoadSotaraExample={handleResetAll}
+      />
     </div>
   );
 }

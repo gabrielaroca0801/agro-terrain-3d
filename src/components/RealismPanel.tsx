@@ -538,6 +538,13 @@ export function RealismPanel({
           decámetro/piola. Recalcula todo al centímetro.
         </p>
 
+        {metrics.edges.length !== 4 ? (
+          <p className="mt-2 rounded-lg border border-teal-200 bg-white p-2.5 text-[11px] text-slate-600">
+            Tu lote actual tiene <strong>{metrics.edges.length} vértices</strong>. La triangulación
+            directa de 4 lados + diagonal aplica a cuadriláteros; puedes editar la longitud exacta de
+            cada borde en la pestaña <strong>Lote</strong> o usar <strong>Definir Terreno</strong>.
+          </p>
+        ) : (
         <form onSubmit={handleCalibrationSubmit} className="mt-2.5 space-y-2">
           <div className="grid grid-cols-2 gap-1.5">
             {(['P1-P3', 'P2-P4'] as const).map((d) => (
@@ -611,6 +618,7 @@ export function RealismPanel({
             Calibrar polígono con cinta métrica
           </button>
         </form>
+        )}
       </section>
     </div>
   );

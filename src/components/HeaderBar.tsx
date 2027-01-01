@@ -8,15 +8,21 @@ import {
   Download,
   Grid,
   Map,
+  Pentagon,
   RotateCcw,
+  Sparkles,
   Sprout,
 } from 'lucide-react';
-import { SOTARA_PLOT_METADATA } from '../geo';
 
 export type SnapStepM = 0 | 0.1 | 0.5 | 1;
 export type ViewMode = '2d' | 'split' | '3d' | 'staking';
 
 interface HeaderBarProps {
+  plotName: string;
+  vertexCount: number;
+  isSotaraExample: boolean;
+  onOpenDefineTerrain: () => void;
+  onLoadSotaraExample: () => void;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
   showGrid: boolean;
@@ -38,6 +44,11 @@ interface HeaderBarProps {
 }
 
 export function HeaderBar({
+  plotName,
+  vertexCount,
+  isSotaraExample,
+  onOpenDefineTerrain,
+  onLoadSotaraExample,
   viewMode,
   onChangeViewMode,
   showGrid,
@@ -68,12 +79,10 @@ export function HeaderBar({
               Agro Terrain 3D
             </h1>
             <span className="hidden rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200 sm:inline">
-              Sotará · Emparrado 2D/3D
+              {vertexCount} vértices · Turf.js
             </span>
           </div>
-          <p className="text-xs text-slate-500">
-            {SOTARA_PLOT_METADATA.crop} · {SOTARA_PLOT_METADATA.municipality}
-          </p>
+          <p className="max-w-[260px] truncate text-xs text-slate-500">{plotName}</p>
         </div>
       </div>
 
@@ -180,6 +189,27 @@ export function HeaderBar({
 
             <div className="h-5 w-px bg-slate-200" />
           </>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenDefineTerrain}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-800"
+        >
+          <Pentagon className="h-3.5 w-3.5" />
+          <span>Definir Terreno</span>
+        </button>
+
+        {!isSotaraExample && (
+          <button
+            type="button"
+            onClick={onLoadSotaraExample}
+            title="Cargar lote piloto de ejemplo en Sotará, Cauca"
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Ejemplo Sotará</span>
+          </button>
         )}
 
         <button

@@ -8,3 +8,4 @@ export { RealismPanel } from './RealismPanel';
 export { TrellisScene3D, type CameraMode3D } from './TrellisScene3D';
 export { PrintablePlanSvg } from './PrintablePlanSvg';
 export { StakingAndBomView } from './StakingAndBomView';
+export { DefineTerrainModal } from './DefineTerrainModal';

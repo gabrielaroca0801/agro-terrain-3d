@@ -49,6 +49,7 @@ self.onmessage = (event: MessageEvent<AgroComputeRequest>) => {
     req.plantingConfig,
     req.plantOverrides,
     req.obstacles,
+    req.frame,
   );
   const structure = computeTrellisStructure(req.polygon, plantingLayout, req.structureConfig, {
     obstacles: req.obstacles,

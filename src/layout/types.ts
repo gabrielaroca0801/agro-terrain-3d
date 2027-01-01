@@ -93,8 +93,10 @@ export interface ResolvedLayoutParams {
 export interface PlantingLayoutResult {
   config: PlantingConfig;
   resolved: ResolvedLayoutParams;
-  /** Polígono interior aproximado del retiro perimetral (para guía visual en 2D) */
+  /** Polígono interior principal del retiro perimetral (compatibilidad) */
   insetPolygon: Point2D[];
+  /** Todos los anillos interiores resultantes de turf.buffer negativo (soporta formas L/U/MultiPolygon) */
+  insetPolygons: Point2D[][];
   plants: PlantNode[];
   rows: PlantingRowLine[];
   overlaps: OverlapPair[];

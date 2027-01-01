@@ -1,9 +1,14 @@
 import {
+  computeTurfNegativeBuffer,
   distance2D,
+  isLocalPointInTurfPolygon,
+  localToGps,
   polygonArea,
   polygonSignedArea,
+  type LocalFrame,
   type Point2D,
   type TerrainObstacle,
+  type TurfPolyFeature,
 } from '../geo';
 import type {
   CropSpecies,
@@ -178,7 +183,8 @@ function isBlockedByObstacle(point: Point2D, obstacles: TerrainObstacle[]): bool
 
 /**
  * Genera una malla de puntos candidatos dentro de la zona efectiva del polígono,
- * excluyendo obstáculos reales (árboles, piedras, zonas húmedas) y optimizando el centrado de fase.
+ * filtrando con `turf.booleanPointInPolygon` sobre el `turf.buffer` negativo cuando se dispone de `frame`,
+ * o con el test geométrico local como respaldo. Soporta polígonos de N vértices en forma de "L" o "U".
  */
 function generateCandidateSlots(
   polygon: Point2D[],
@@ -188,8 +194,12 @@ function generateCandidateSlots(
   rowAngleDeg: number,
   borderMarginM: number,
   obstacles: TerrainObstacle[] = [],
+  turfContext?: { frame: LocalFrame; bufferedFeature: TurfPolyFeature | null },
 ): { slots: RawSlot[]; excludedByObstaclesCount: number } {
   if (polygon.length < 3 || plantSpacingM < 0.5 || rowSpacingM < 0.5) {
+    return { slots: [], excludedByObstaclesCount: 0 };
+  }
+  if (turfContext && !turfContext.bufferedFeature) {
     return { slots: [], excludedByObstaclesCount: 0 };
   }
 
@@ -216,6 +226,15 @@ function generateCandidateSlots(
     x: u * ux + v * vx,
     y: u * uy + v * vy,
   });
+
+  const isValidPlantPoint = (pt: Point2D): boolean => {
+    // Filtro rápido por polígono exterior local antes de consultar Turf
+    if (!isPointInPolygon(pt, polygon)) return false;
+    if (turfContext?.bufferedFeature) {
+      return isLocalPointInTurfPolygon(pt, turfContext.frame, turfContext.bufferedFeature);
+    }
+    return borderMarginM <= 0 || distancePointToPolygonBoundary(pt, polygon) >= borderMarginM - 1e-5;
+  };
 
   // En parcelas enormes (> 800 m²) usar menos fases (2x2) para mantener cálculo instantáneo
   const approxArea = polygonArea(polygon);
@@ -245,7 +264,7 @@ function generateCandidateSlots(
           u += plantSpacingM
         ) {
           const pt = toWorld(u, v);
-          if (isInsidePlantableZone(pt, polygon, borderMarginM)) {
+          if (isValidPlantPoint(pt)) {
             if (obstacles.length > 0 && isBlockedByObstacle(pt, obstacles)) {
               excludedCount++;
             } else {
@@ -374,6 +393,7 @@ export function solveTargetPlantCountPreset(
   targetMin = 35,
   targetMax = 40,
   obstacles: TerrainObstacle[] = [],
+  turfContext?: { frame: LocalFrame; bufferedFeature: TurfPolyFeature | null },
 ): ResolvedLayoutParams {
   interface Candidate {
     plantSpacingM: number;
@@ -398,6 +418,7 @@ export function solveTargetPlantCountPreset(
       rowAngleDeg,
       borderMarginM,
       obstacles,
+      turfContext,
     ).slots;
     candidates.push({
       plantSpacingM: s,
@@ -419,6 +440,7 @@ export function solveTargetPlantCountPreset(
       rowAngleDeg,
       borderMarginM,
       obstacles,
+      turfContext,
     ).slots;
     candidates.push({
       plantSpacingM: s,
@@ -439,6 +461,7 @@ export function solveTargetPlantCountPreset(
       rowAngleDeg,
       borderMarginM,
       obstacles,
+      turfContext,
     ).slots;
     candidates.push({
       plantSpacingM: s,
@@ -495,6 +518,7 @@ function resolveParamsForConfig(
   polygon: Point2D[],
   config: PlantingConfig,
   obstacles: TerrainObstacle[] = [],
+  turfContext?: { frame: LocalFrame; bufferedFeature: TurfPolyFeature | null },
 ): ResolvedLayoutParams {
   if (config.preset === 'optimal_3x3') {
     return {
@@ -514,6 +538,7 @@ function resolveParamsForConfig(
       35,
       40,
       obstacles,
+      turfContext,
     );
   }
 
@@ -550,16 +575,32 @@ function formatPlantCode(species: CropSpecies, indexOneBased: number): string {
 }
 
 /**
- * Motor principal de distribución agronómica de plantas sobre el polígono local (en metros).
+ * Motor principal de distribución agronómica de plantas sobre polígonos de N vértices
+ * usando `turf.buffer` negativo y `turf.booleanPointInPolygon` (soporta formas L, U e irregulares).
  */
 export function computePlantingLayout(
   polygon: Point2D[],
   config: PlantingConfig,
   overrides: PlantOverrideMap = {},
   obstacles: TerrainObstacle[] = [],
+  frame?: LocalFrame,
 ): PlantingLayoutResult {
-  const resolved = resolveParamsForConfig(polygon, config, obstacles);
-  const insetPolygon = computeInsetPolygon(polygon, resolved.borderMarginM);
+  // Calcular buffer negativo real con Turf.js si hay marco geográfico disponible
+  let turfContext: { frame: LocalFrame; bufferedFeature: TurfPolyFeature | null } | undefined;
+  let insetPolygons: Point2D[][] = [];
+
+  if (frame && polygon.length >= 3) {
+    const gpsCoords = polygon.map((p) => localToGps(p, frame));
+    const turfInset = computeTurfNegativeBuffer(gpsCoords, config.borderMarginM, frame);
+    turfContext = { frame, bufferedFeature: turfInset.feature };
+    insetPolygons = turfInset.localRings;
+  } else {
+    const fallbackRing = computeInsetPolygon(polygon, config.borderMarginM);
+    insetPolygons = fallbackRing.length >= 3 ? [fallbackRing] : [];
+  }
+
+  const resolved = resolveParamsForConfig(polygon, config, obstacles, turfContext);
+  const insetPolygon = insetPolygons[0] ?? [];
 
   const { slots: rawSlots, excludedByObstaclesCount } = generateCandidateSlots(
     polygon,
@@ -569,6 +610,7 @@ export function computePlantingLayout(
     resolved.rowAngleDeg,
     resolved.borderMarginM,
     obstacles,
+    turfContext,
   );
 
   const totalRows =
@@ -704,6 +746,7 @@ export function computePlantingLayout(
     config,
     resolved,
     insetPolygon,
+    insetPolygons,
     plants,
     rows,
     overlaps,

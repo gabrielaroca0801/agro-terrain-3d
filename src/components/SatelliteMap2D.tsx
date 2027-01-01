@@ -137,9 +137,9 @@ export function SatelliteMap2D({
     [toDisplayLatLng, vertices],
   );
 
-  const insetLatLngs = useMemo(
-    () => plantingLayout.insetPolygon.map((pt) => toDisplayLatLng(pt)),
-    [plantingLayout.insetPolygon, toDisplayLatLng],
+  const insetLatLngRings = useMemo(
+    () => plantingLayout.insetPolygons.map((ring) => ring.map((pt) => toDisplayLatLng(pt))),
+    [plantingLayout.insetPolygons, toDisplayLatLng],
   );
 
   const initialCenter = useMemo<[number, number]>(() => {
@@ -187,18 +187,21 @@ export function SatelliteMap2D({
           }}
         />
 
-        {/* Polígono interior de retiro perimetral */}
-        {insetLatLngs.length >= 3 && (
-          <Polygon
-            positions={insetLatLngs}
-            pathOptions={{
-              color: '#14b8a6',
-              weight: 1.5,
-              dashArray: '5 5',
-              opacity: overlayOpacity * 0.85,
-              fillOpacity: 0,
-            }}
-          />
+        {/* Polígono(s) interior(es) de retiro perimetral (turf.buffer negativo) */}
+        {insetLatLngRings.map((ring, idx) =>
+          ring.length >= 3 ? (
+            <Polygon
+              key={`sat-inset-${idx}`}
+              positions={ring}
+              pathOptions={{
+                color: '#14b8a6',
+                weight: 1.5,
+                dashArray: '5 5',
+                opacity: overlayOpacity * 0.85,
+                fillOpacity: 0,
+              }}
+            />
+          ) : null,
         )}
 
         {/* Obstáculos reales (árboles, piedras, zonas húmedas) */}

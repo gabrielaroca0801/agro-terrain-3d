@@ -339,18 +339,19 @@ export function PlotCanvas2D({
     () => rawGpsLocalPoints.map((p) => worldToScreen(p)),
     [rawGpsLocalPoints, worldToScreen],
   );
-  const insetScreenPoints = useMemo(
-    () => plantingLayout.insetPolygon.map((p) => worldToScreen(p)),
-    [plantingLayout.insetPolygon, worldToScreen],
+  const insetScreenRings = useMemo(
+    () => plantingLayout.insetPolygons.map((ring) => ring.map((p) => worldToScreen(p))),
+    [plantingLayout.insetPolygons, worldToScreen],
+  );
+  const kinkScreenPoints = useMemo(
+    () => metrics.kinkPointsLocal.map((p) => worldToScreen(p)),
+    [metrics.kinkPointsLocal, worldToScreen],
   );
 
   const polygonPointsAttr = screenPoints
     .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
     .join(' ');
   const rawPolygonPointsAttr = rawGpsScreenPoints
-    .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
-    .join(' ');
-  const insetPolygonPointsAttr = insetScreenPoints
     .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
     .join(' ');
 
@@ -369,6 +370,7 @@ export function PlotCanvas2D({
   const scaleBarPx = scaleBarMeters * camera.pxPerMeter;
 
   const p4DeltaFromRaw = useMemo(() => {
+    if (vertices.length !== 4 || rawGpsLocalPoints.length !== 4) return 0;
     const curr = vertices[3]?.pos;
     const raw = rawGpsLocalPoints[3];
     if (!curr || !raw) return 0;
@@ -599,18 +601,40 @@ export function PlotCanvas2D({
           className="pointer-events-none"
         />
 
-        {/* Polígono interior de retiro perimetral (zona efectiva de siembra) */}
-        {showPlants && insetScreenPoints.length >= 3 && (
-          <polygon
-            points={insetPolygonPointsAttr}
-            fill="rgba(16, 185, 129, 0.04)"
-            stroke="#0d9488"
-            strokeOpacity={0.55}
-            strokeWidth={1.25}
-            strokeDasharray="4 4"
-            className="pointer-events-none"
-          />
-        )}
+        {/* Polígono(s) interior(es) de retiro perimetral (turf.buffer negativo — soporta L/U) */}
+        {showPlants &&
+          insetScreenRings.map((ring, rIdx) => {
+            if (ring.length < 3) return null;
+            const attr = ring.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
+            return (
+              <polygon
+                key={`inset-ring-${rIdx}`}
+                points={attr}
+                fill="rgba(16, 185, 129, 0.04)"
+                stroke="#0d9488"
+                strokeOpacity={0.6}
+                strokeWidth={1.3}
+                strokeDasharray="4 4"
+                className="pointer-events-none"
+              />
+            );
+          })}
+
+        {/* Marcadores rojos exactos de cruces de bordes detectados por turf.kinks */}
+        {kinkScreenPoints.map((kp, idx) => (
+          <g key={`kink-${idx}`} className="pointer-events-none">
+            <circle
+              cx={kp.x}
+              cy={kp.y}
+              r={12}
+              fill="rgba(239, 68, 68, 0.25)"
+              stroke="#dc2626"
+              strokeWidth={2}
+            />
+            <line x1={kp.x - 5} y1={kp.y - 5} x2={kp.x + 5} y2={kp.y + 5} stroke="#b91c1c" strokeWidth={2.2} />
+            <line x1={kp.x + 5} y1={kp.y - 5} x2={kp.x - 5} y2={kp.y + 5} stroke="#b91c1c" strokeWidth={2.2} />
+          </g>
+        ))}
 
         {/* Diagonales de triangulación (P1-P3 y P2-P4) */}
         {showDiagonals &&
@@ -1460,6 +1484,16 @@ export function PlotCanvas2D({
             </span>
           </div>
         )}
+        {metrics.isSelfIntersecting && (
+          <div className="flex items-center gap-2 rounded-xl border border-red-400 bg-red-600/95 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              ¡Cruce de bordes detectado (turf.kinks)! Arrastra los vértices o reordénalos en Definir
+              Terreno.
+            </span>
+          </div>
+        )}
+
         {showStructure && structure.stats.hasCriticalAlerts && (
           <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50/95 px-3 py-1.5 text-xs font-semibold text-red-900 shadow-xs backdrop-blur-xs">
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />

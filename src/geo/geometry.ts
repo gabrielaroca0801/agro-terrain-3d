@@ -1,4 +1,5 @@
-import { getLocalVectorAzimuthDeg } from './projection';
+import { getLocalVectorAzimuthDeg, gpsToLocal, localToGps } from './projection';
+import { computeTurfAreaM2, detectPolygonKinks } from './turfEngine';
 import type {
   BoundingBox2D,
   DiagonalMetrics,
@@ -145,11 +146,16 @@ export function computePolygonMetrics(
 ): PolygonMetrics {
   const n = points.length;
   const signedArea = polygonSignedArea(points);
-  const areaM2 = Math.abs(signedArea);
+  const gpsCoords = points.map((p) => localToGps(p, frame));
+  const kinkCheck = detectPolygonKinks(gpsCoords);
+  const isSelfIntersecting = kinkCheck.hasKinks || isPolygonSelfIntersecting(points);
+  const kinkPointsLocal = kinkCheck.kinkPoints.map((g) => gpsToLocal(g, frame));
+  // Área geodésica real mediante turf.area (respaldo Shoelace si hay auto-intersección)
+  const turfArea = computeTurfAreaM2(gpsCoords);
+  const areaM2 = !isSelfIntersecting && turfArea > 0 ? turfArea : Math.abs(signedArea);
   const perimeterM = polygonPerimeter(points);
   const centroid = polygonCentroid(points);
   const bounds = computeBoundingBox(points);
-  const isSelfIntersecting = isPolygonSelfIntersecting(points);
 
   const edges: EdgeMetrics[] = [];
   for (let i = 0; i < n; i++) {
@@ -248,6 +254,7 @@ export function computePolygonMetrics(
     diagonals,
     isConvex,
     isSelfIntersecting,
+    kinkPointsLocal,
     angleSumDeg,
     bounds,
   };
