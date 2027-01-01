@@ -427,15 +427,15 @@ export function DefineTerrainModal({
     : null;
 
   return (
-    <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/45 p-3">
+      <div className="ui-modal flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
         {/* Encabezado del modal */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-3">
           <div>
-            <h2 className="text-base font-extrabold text-slate-900">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] sm:text-[15px]">
               Definir Terreno Universal (3 a 100+ vértices · Turf.js)
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-[var(--text-secondary)]">
               Soporta lotes irregulares, en forma de &quot;L&quot; o &quot;U&quot; con área geodésica y
               margen negativo real.
             </p>
@@ -447,18 +447,18 @@ export function DefineTerrainModal({
                 onLoadSotaraExample();
                 onClose();
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100"
+              className="ui-btn-touch inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles size={14} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
               <span>Cargar proyecto de ejemplo</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Cerrar modal Definir Terreno"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-5 w-5" />
+              <X size={16} strokeWidth={1.65} />
             </button>
           </div>
         </div>

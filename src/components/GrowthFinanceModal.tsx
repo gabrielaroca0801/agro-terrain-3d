@@ -203,56 +203,54 @@ export function GrowthFinanceModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1400] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-[1400] flex items-center justify-center bg-black/45 p-3 sm:p-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="ui-modal flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
         {/* Encabezado */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-xs">
-              {activeTab === 'finance' ? (
-                <TrendingUp className="h-5 w-5" />
-              ) : (
-                <Calendar className="h-5 w-5" />
-              )}
-            </div>
+            {activeTab === 'finance' ? (
+              <TrendingUp size={18} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
+            ) : (
+              <Calendar size={18} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
+            )}
             <div>
-              <h2 className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
+              <h2 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                 Crecimiento, Finanzas y Calendario Agronómico
               </h2>
-              <p className="text-[11px] text-slate-500">
-                {plotName} · {cropName} ({activePlantsCount} plantas activas) · Horizonte 24 meses
+              <p className="font-data text-[11px] text-[var(--text-secondary)]">
+                {plotName} · {cropName} ({activePlantsCount} plantas) · 24 meses
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex rounded-xl bg-slate-200/80 p-1 text-xs font-bold">
+            <div className="flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setActiveTab('finance')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 transition ${
                   activeTab === 'finance'
-                    ? 'bg-emerald-700 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[var(--accent-primary)] font-semibold text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <TrendingUp className="h-3.5 w-3.5" />
+                <TrendingUp size={14} strokeWidth={1.65} />
                 <span>Flujo de Caja y ROI</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('calendar')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 transition ${
                   activeTab === 'calendar'
-                    ? 'bg-teal-700 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[var(--accent-primary)] font-semibold text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <CalendarCheck2 className="h-3.5 w-3.5" />
+                <CalendarCheck2 size={14} strokeWidth={1.65} />
                 <span>Calendario de Labores</span>
               </button>
             </div>
@@ -261,9 +259,9 @@ export function GrowthFinanceModal({
               type="button"
               onClick={onClose}
               aria-label="Cerrar panel de Finanzas y Calendario"
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-5 w-5" />
+              <X size={16} strokeWidth={1.65} />
             </button>
           </div>
         </div>
@@ -272,60 +270,72 @@ export function GrowthFinanceModal({
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           {activeTab === 'finance' ? (
             <div className="space-y-4">
-              {/* 4 Tarjetas KPI principales */}
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-                  <p className="text-[10px] font-bold text-slate-500 uppercase">CAPEX Inicial (Mes 0)</p>
-                  <p className="font-mono-tabular mt-1 text-base font-black text-slate-900 sm:text-lg">
+              {/* Banda horizontal KPI dividida por bordes verticales 1px */}
+              <div className="ui-kpi-band grid-cols-2 divide-y divide-[var(--border-hairline)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                <div className="p-3.5">
+                  <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                    CAPEX Inicial (M0)
+                  </p>
+                  <p className="font-data mt-1 text-xl font-semibold tracking-tight text-[var(--text-primary)]">
                     {formatMoney(kpis.initialCapex)}
                   </p>
-                  <p className="text-[10px] text-slate-500">
+                  <p className="font-data mt-0.5 text-[10.5px] text-[var(--text-secondary)]">
                     BOM {formatMoney(structureCapex)}
-                    {cashFlowConfig.includeIrrigationInCapex ? ` + Riego` : ''}
+                    {cashFlowConfig.includeIrrigationInCapex ? ' + Riego' : ''}
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/55 p-3">
-                  <p className="text-[10px] font-bold text-emerald-900 uppercase">Punto de Equilibrio</p>
-                  <p className="font-mono-tabular mt-1 text-base font-black text-emerald-950 sm:text-lg">
+                <div className="p-3.5">
+                  <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                    Punto de equilibrio
+                  </p>
+                  <p className="font-data mt-1 text-xl font-semibold tracking-tight text-[var(--text-primary)]">
                     {kpis.breakEvenLabel}
                   </p>
-                  <p className="text-[10px] text-emerald-800/90">
+                  <p className="mt-0.5 text-[10.5px] text-[var(--text-secondary)]">
                     {kpis.breakEvenMonth !== null
                       ? 'Recuperación del CAPEX'
                       : 'Cultivo perenne / ciclo largo'}
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-                  <p className="text-[10px] font-bold text-slate-500 uppercase">Utilidad Neta (24m)</p>
+                <div className="p-3.5">
+                  <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                    Utilidad neta (24m)
+                  </p>
                   <p
-                    className={`font-mono-tabular mt-1 text-base font-black sm:text-lg ${
-                      kpis.netProfit24m >= 0 ? 'text-emerald-800' : 'text-red-700'
-                    }`}
+                    className="font-data mt-1 text-xl font-semibold tracking-tight"
+                    style={{
+                      color:
+                        kpis.netProfit24m >= 0 ? 'var(--text-primary)' : 'var(--accent-danger)',
+                    }}
                   >
                     {formatMoney(kpis.netProfit24m)}
                   </p>
-                  <p className="font-mono-tabular text-[10px] text-slate-500">
+                  <p className="font-data mt-0.5 text-[10.5px] text-[var(--text-secondary)]">
                     Ingresos {formatMoney(kpis.totalGrossRevenue24m)}
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-blue-200 bg-blue-50/55 p-3">
-                  <p className="text-[10px] font-bold text-blue-900 uppercase">ROI a 24 Meses</p>
+                <div className="p-3.5">
+                  <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                    ROI a 24 meses
+                  </p>
                   <p
-                    className={`font-mono-tabular mt-1 text-base font-black sm:text-lg ${
-                      kpis.roi24mPercent >= 0 ? 'text-blue-950' : 'text-red-700'
-                    }`}
+                    className="font-data mt-1 text-xl font-semibold tracking-tight"
+                    style={{
+                      color:
+                        kpis.roi24mPercent >= 0 ? 'var(--accent-primary)' : 'var(--accent-danger)',
+                    }}
                   >
                     {kpis.roi24mPercent >= 0 ? '+' : ''}
                     {kpis.roi24mPercent.toFixed(1)}%
                   </p>
-                  <p className="font-mono-tabular text-[10px] text-blue-900/80">
+                  <p className="font-data mt-0.5 text-[10.5px] text-[var(--text-secondary)]">
                     {kpis.totalProductionKg.toLocaleString('es-CO')} kg ·{' '}
                     {kpis.productionCostPerKg !== null
-                      ? `Costo ${formatMoney(kpis.productionCostPerKg)}/kg`
-                      : 'Sin cosecha aún'}
+                      ? `${formatMoney(kpis.productionCostPerKg)}/kg`
+                      : 'Sin cosecha'}
                   </p>
                 </div>
               </div>

@@ -117,44 +117,42 @@ export function IrrigationEngineeringModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1400] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-[1400] flex items-center justify-center bg-black/45 p-3 sm:p-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="ui-modal flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
         {/* Encabezado + selector de pestaña */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-700 text-white shadow-xs">
-              {activeTab === 'irrigation' ? (
-                <Droplets className="h-5 w-5" />
-              ) : (
-                <Wrench className="h-5 w-5" />
-              )}
-            </div>
+            {activeTab === 'irrigation' ? (
+              <Droplets size={18} strokeWidth={1.65} className="text-[var(--accent-water)]" />
+            ) : (
+              <Wrench size={18} strokeWidth={1.65} className="text-[var(--accent-earth)]" />
+            )}
             <div>
-              <h2 className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
+              <h2 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                 Riego por Goteo e Ingeniería Estructural
               </h2>
-              <p className="text-[11px] text-slate-500">
-                {plotName} · {cropName} · Hazen-Williams + Catenaria + Optimizador FFD
+              <p className="font-data text-[11px] text-[var(--text-secondary)]">
+                {plotName} · {cropName} · Hazen-Williams + Catenaria + Corte FFD
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex rounded-xl bg-slate-200/80 p-1 text-xs font-bold">
+            <div className="flex rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-0.5 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setActiveTab('irrigation')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 transition ${
                   activeTab === 'irrigation'
-                    ? 'bg-blue-700 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[var(--accent-water)] font-semibold text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Droplets className="h-3.5 w-3.5" />
+                <Droplets size={14} strokeWidth={1.65} />
                 <span>Riego por Goteo</span>
               </button>
               <button
@@ -237,7 +235,7 @@ export function IrrigationEngineeringModal({
               </div>
 
               {/* Tarjeta Semáforo Hidráulico */}
-              <div className={`rounded-2xl border p-4 ${hydCardTone}`}>
+              <div className={`rounded-lg border p-4 ${hydCardTone}`}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -605,7 +603,7 @@ export function IrrigationEngineeringModal({
             /* ============================================================ */
             <div className="space-y-4">
               {!engineering.hasOverheadStructure ? (
-                <div className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+                <div className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
                   <Info className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" />
                   <div>
                     <p className="text-sm font-extrabold text-slate-900">Sin estructura aérea</p>
@@ -616,7 +614,7 @@ export function IrrigationEngineeringModal({
                 <>
                   {/* Tarjeta principal Catenaria + Factor de Seguridad */}
                   <div
-                    className={`rounded-2xl border p-4 ${
+                    className={`rounded-lg border p-4 ${
                       engineering.overallStatus === 'critical'
                         ? 'border-red-300 bg-red-50/75 text-red-950'
                         : engineering.overallStatus === 'warning'
@@ -823,7 +821,7 @@ export function IrrigationEngineeringModal({
                   </div>
 
                   {/* Optimizador de Corte de Madera / Guadua (Cutting Stock 1D FFD) */}
-                  <div className="space-y-3 rounded-2xl border border-amber-200 bg-white p-4">
+                  <div className="space-y-3 rounded-lg border border-amber-200 bg-white p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Scissors className="h-4 w-4 text-amber-800" />

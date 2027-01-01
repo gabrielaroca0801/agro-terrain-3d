@@ -4,6 +4,7 @@ import { registerSW } from 'virtual:pwa-register';
 import './index.css';
 import App from './App';
 import { LanguageProvider } from './i18n';
+import { ThemeProvider } from './theme';
 
 interface CapacitorWindow {
   Capacitor?: {
@@ -23,8 +24,10 @@ if (!isCapacitorNative) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <LanguageProvider>
-      <App />
-    </LanguageProvider>
+    <ThemeProvider>
+      <LanguageProvider>
+        <App />
+      </LanguageProvider>
+    </ThemeProvider>
   </StrictMode>,
 );

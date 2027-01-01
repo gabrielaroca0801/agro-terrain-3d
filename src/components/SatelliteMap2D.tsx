@@ -1013,7 +1013,7 @@ export function SatelliteMap2D({
 
       {/* Selector de capa base + opacidad (esquina superior derecha) */}
       <div className="absolute top-3 right-3 z-[500] flex flex-col items-end gap-2">
-        <div className="flex flex-wrap items-center justify-end gap-1 rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-md backdrop-blur-xs">
+        <div className="ui-floating flex flex-wrap items-center justify-end gap-1 rounded-lg p-1">
           <Layers className="ml-1.5 h-3.5 w-3.5 text-slate-500" />
           {MAP_2D_LAYER_IDS.map((id) => {
             const layerDef = IMAGERY_LAYERS[id];
@@ -1058,7 +1058,7 @@ export function SatelliteMap2D({
         </div>
 
         {/* Control de opacidad + botón de calibración de desfase satelital */}
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-2.5 py-1.5 text-[11px] shadow-md backdrop-blur-xs">
+        <div className="ui-floating flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px]">
           <label className="flex items-center gap-1.5 font-semibold text-slate-700">
             <span>Opacidad</span>
             <input
@@ -1159,7 +1159,7 @@ export function SatelliteMap2D({
 
         {/* Barra de selección de capa derecha cuando Comparar satélites está activo */}
         {compareEnabled && (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-200 bg-white/97 px-2.5 py-1.5 text-[11px] shadow-md backdrop-blur-xs">
+          <div className="ui-floating flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px]">
             <span className="font-bold text-slate-600">Izq: {activeLayer.shortLabel}</span>
             <span className="text-slate-300">|</span>
             <span className="font-bold text-sky-900">Der:</span>
@@ -1193,7 +1193,7 @@ export function SatelliteMap2D({
 
         {/* Toolkit Legal: Referencia HD Externa (Google Maps / Google Earth + KML / Copiar centroide) */}
         {showExternalHdMenu && (
-          <div className="w-80 max-w-[90vw] rounded-xl border border-slate-200 bg-white/97 p-3 text-xs shadow-xl backdrop-blur-xs">
+          <div className="ui-modal w-80 max-w-[90vw] rounded-lg p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Globe className="h-3.5 w-3.5 text-emerald-700" />
@@ -1272,7 +1272,7 @@ export function SatelliteMap2D({
 
         {/* Barra de Puntero Rápido HD (Capturar coordenadas desde Portapapeles / Ctrl+V) */}
         {quickPointerActive && (
-          <div className="w-[340px] max-w-[92vw] rounded-xl border border-amber-300 bg-amber-50/97 p-2.5 text-xs shadow-lg backdrop-blur-xs">
+          <div className="ui-modal w-[340px] max-w-[92vw] rounded-lg p-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Target className="h-3.5 w-3.5 text-amber-700" />
@@ -1300,7 +1300,7 @@ export function SatelliteMap2D({
 
         {/* Panel desplegable: Alinear fondo (Calibrar desfase satelital ±10 m N/S/E/O) */}
         {showAlignPanel && (
-          <div className="w-72 rounded-xl border border-amber-200 bg-white/97 p-3 text-xs shadow-lg backdrop-blur-xs">
+          <div className="ui-modal w-72 rounded-lg p-3 text-xs">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
                 <Crosshair className="h-3.5 w-3.5 text-amber-700" />
@@ -1447,7 +1447,7 @@ export function SatelliteMap2D({
 
       {/* Mini-barra de acción inmediata al capturar una coordenada con Puntero Rápido HD */}
       {pastedTarget && (
-        <div className="absolute right-3 bottom-12 left-3 z-[520] flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white/97 px-3 py-2 text-xs shadow-xl backdrop-blur-xs">
+        <div className="ui-modal absolute right-3 bottom-12 left-3 z-[520] flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs">
           <div className="flex items-center gap-2">
             <span className="inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
             <span className="font-mono-tabular font-bold text-slate-900">
@@ -1513,7 +1513,7 @@ export function SatelliteMap2D({
       )}
 
       {/* Resumen compacto inferior izquierdo */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-[500] flex items-center gap-2 rounded-lg border border-slate-200/90 bg-white/94 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs backdrop-blur-xs">
+      <div className="ui-floating pointer-events-none absolute bottom-3 left-3 z-[500] flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
         <span className="font-mono-tabular font-bold text-emerald-900">
           {metrics.areaM2.toFixed(1)} m²
         </span>

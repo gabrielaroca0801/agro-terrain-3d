@@ -1,4 +1,4 @@
-import { Droplets, Wrench } from 'lucide-react';
+import { Droplets } from 'lucide-react';
 import type { IrrigationDesignResult } from '../irrigation';
 import type { StructuralEngineeringReport } from '../structure';
 
@@ -10,7 +10,7 @@ interface EngineeringHeaderPillProps {
 }
 
 /**
- * Pastilla resumen en la barra superior para abrir el panel "Riego e Ingeniería" (Bloque 7).
+ * Control compacto de Riego por Goteo e Ingeniería Estructural en la barra superior.
  */
 export function EngineeringHeaderPill({
   irrigation,
@@ -21,47 +21,50 @@ export function EngineeringHeaderPill({
   const hyd = irrigation.hydraulics;
   const hasStructCrit = engineering.hasOverheadStructure && engineering.overallStatus === 'critical';
 
-  const dotClass =
-    hasStructCrit || hyd.status === 'pump_required'
-      ? 'bg-amber-500'
-      : hyd.status === 'raise_tank'
-        ? 'bg-sky-500'
-        : 'bg-emerald-500';
-
-  const pillTone =
-    showIrrigationNetwork
-      ? 'border-blue-500 bg-blue-600 text-white hover:bg-blue-700'
-      : hasStructCrit
-        ? 'border-red-300 bg-red-50 text-red-950 hover:bg-red-100'
-        : 'border-cyan-200 bg-cyan-50/90 text-cyan-950 hover:bg-cyan-100';
+  const dotColor = hasStructCrit
+    ? 'var(--accent-danger)'
+    : hyd.status === 'pump_required' || hyd.status === 'raise_tank'
+      ? 'var(--accent-earth)'
+      : 'var(--accent-water)';
 
   const hydShort =
     hyd.status === 'gravity_ok'
-      ? `${hyd.criticalPressureMca.toFixed(1)} mca ✓`
+      ? `${hyd.criticalPressureMca.toFixed(1)} mca`
       : hyd.status === 'raise_tank'
-        ? `+${hyd.recommendedExtraTankHeightM.toFixed(1)}m tanq.`
-        : `Bomba ${hyd.recommendedPumpHp}HP`;
+        ? `+${hyd.recommendedExtraTankHeightM.toFixed(1)}m`
+        : `${hyd.recommendedPumpHp} HP`;
 
   const polesShort = engineering.hasOverheadStructure
-    ? ` · ${engineering.cuttingStock.totalCommercialPoles} varas`
+    ? ` · ${engineering.cuttingStock.totalCommercialPoles}v`
     : '';
 
   return (
     <button
       type="button"
       onClick={onClick}
-      title="Abrir Diseñador de Riego por Goteo e Ingeniería Estructural / Corte de Varas (Bloque 7)"
-      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${pillTone}`}
+      title={`Riego e Ingeniería (${hydShort}${polesShort}) — Abrir panel hidráulico y estructural`}
+      className="ui-btn-touch inline-flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition"
+      style={
+        showIrrigationNetwork
+          ? {
+              borderColor: 'var(--accent-water)',
+              backgroundColor: 'var(--accent-water-tint)',
+              color: 'var(--accent-water)',
+            }
+          : {
+              borderColor: 'var(--border-hairline)',
+              backgroundColor: 'var(--bg-surface)',
+              color: 'var(--text-primary)',
+            }
+      }
     >
-      <span
-        className={`h-2 w-2 shrink-0 rounded-full ${showIrrigationNetwork ? 'bg-white' : dotClass}`}
-      />
-      <Droplets className="h-3.5 w-3.5 shrink-0" />
-      <span className="font-mono-tabular max-w-[240px] truncate">
-        Riego · {hydShort}
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: dotColor }} />
+      <Droplets size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
+      <span className="hidden xl:inline">Riego</span>
+      <span className="font-data hidden text-[11px] opacity-80 2xl:inline">
+        {hydShort}
         {polesShort}
       </span>
-      <Wrench className="hidden h-3 w-3 shrink-0 opacity-75 xl:inline" />
     </button>
   );
 }

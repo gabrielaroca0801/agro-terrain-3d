@@ -551,7 +551,7 @@ export function ArFieldView({
       videoRef.current.srcObject = stream;
       try {
         await videoRef.current.play();
-        pushLogStep('Video cámara trasera activo ✓');
+        pushLogStep('Video cámara trasera activo');
       } catch (playErr) {
         pushLogStep(`Aviso video.play: ${formatErrorExact(playErr)}`);
       }
@@ -698,7 +698,7 @@ export function ArFieldView({
     navigator.vibrate?.(40);
     flashToast(
       status === 'done'
-        ? `${target.id} marcado como Cavado / Listo ✓`
+        ? `${target.id} marcado como Cavado / Listo`
         : `${target.id} marcado como Trazado / Estaca`,
     );
   };
@@ -786,13 +786,13 @@ export function ArFieldView({
   };
 
   const cardSurface = highSunMode
-    ? 'border-2 border-black bg-white text-black shadow-lg'
-    : 'border border-white/25 bg-slate-950/82 text-white shadow-xl backdrop-blur-md';
-  const subText = highSunMode ? 'text-black font-semibold' : 'text-slate-300';
+    ? 'border-2 border-black bg-white text-black'
+    : 'border border-[#2C312D] bg-[#181B19]/92 text-[#ECEEEB]';
+  const subText = highSunMode ? 'text-black font-semibold' : 'text-[#9CA39B]';
 
   // Panel colapsable "Log AR en vivo" reutilizable tanto en pantalla de inicio como durante la sesión
   const renderDiagnosticPanel = () => (
-    <div className="pointer-events-auto w-[310px] max-w-[92vw] rounded-xl border border-slate-300/40 bg-slate-950/88 text-[10.5px] text-slate-100 shadow-lg backdrop-blur-md">
+    <div className="pointer-events-auto w-[310px] max-w-[92vw] rounded-lg border border-[#2C312D] bg-[#181B19]/94 text-[10.5px] text-[#ECEEEB]">
       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
         <button
           type="button"
@@ -915,27 +915,27 @@ export function ArFieldView({
 
       {/* Pantalla de inicio de Cámara AR (3 modos + Log AR en vivo) sobre el host cuando activeMode === null */}
       {activeMode === null && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-gradient-to-br from-slate-950 via-emerald-950 to-slate-900 p-4 text-white">
-          <div className="w-full max-w-3xl space-y-4 rounded-3xl border border-white/15 bg-white/8 p-5 shadow-2xl backdrop-blur-md sm:p-7">
-            <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-[#111312] p-4 text-[#ECEEEB]">
+          <div className="w-full max-w-3xl space-y-4 rounded-lg border border-[#2C312D] bg-[#181B19] p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#2C312D] pb-4">
               <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500 text-slate-950 shadow-lg">
-                  <Camera className="h-6 w-6" />
+                <div className="flex h-10 w-10 items-center justify-center rounded-md border border-[#3B8C57] bg-[#1A2B20] text-[#8CD3A4]">
+                  <Camera size={20} strokeWidth={1.65} />
                 </div>
                 <div>
-                  <h2 className="text-lg font-extrabold tracking-tight sm:text-xl">
+                  <h2 className="text-base font-semibold tracking-tight text-[#ECEEEB] sm:text-lg">
                     Cámara AR — Replanteo en Campo (1:1)
                   </h2>
-                  <p className="text-xs text-emerald-200/90">
+                  <p className="font-data text-xs text-[#9CA39B]">
                     {plotName} · {targets.length} puntos ({structure.stats.totalPosts} postes ·{' '}
                     {plantingLayout.stats.activeCount} plantas)
                   </p>
                 </div>
               </div>
 
-              <div className="rounded-xl bg-white/10 px-3 py-1.5 text-right font-mono-tabular text-xs">
-                <p className="text-[10px] text-emerald-200 uppercase">Avance de obra</p>
-                <p className="font-extrabold">
+              <div className="rounded-md border border-[#2C312D] bg-[#222623] px-3 py-1.5 text-right font-data text-xs">
+                <p className="text-[10px] text-[#9CA39B]">Avance de obra</p>
+                <p className="font-semibold text-[#ECEEEB]">
                   {progressSummary.done} / {progressSummary.total} listos ({progressSummary.completedPct}
                   %)
                 </p>
@@ -969,7 +969,7 @@ export function ArFieldView({
                 type="button"
                 disabled={caps.immersiveAr === 'checking'}
                 onClick={() => void handleLaunchWebXr()}
-                className={`flex flex-col justify-between gap-3 rounded-2xl border p-4 text-left transition ${
+                className={`flex flex-col justify-between gap-3 rounded-lg border p-4 text-left transition ${
                   caps.immersiveAr === 'yes'
                     ? 'border-emerald-400 bg-emerald-600/90 text-white shadow-lg hover:bg-emerald-500'
                     : 'border-white/15 bg-white/6 text-slate-200 hover:bg-white/12'
@@ -984,7 +984,7 @@ export function ArFieldView({
                         : 'bg-slate-800 text-slate-300'
                     }`}
                   >
-                    {caps.immersiveAr === 'yes' ? 'WebXR Listo ✓' : 'Android ARCore'}
+                    {caps.immersiveAr === 'yes' ? 'WebXR Listo' : 'Android ARCore'}
                   </span>
                 </div>
                 <div>
@@ -1000,7 +1000,7 @@ export function ArFieldView({
               <button
                 type="button"
                 onClick={() => void handleLaunchCameraSensors()}
-                className="flex flex-col justify-between gap-3 rounded-2xl border border-sky-400/70 bg-sky-700/85 p-4 text-left text-white shadow-lg transition hover:bg-sky-600"
+                className="flex flex-col justify-between gap-3 rounded-lg border border-sky-400/70 bg-sky-700/85 p-4 text-left text-white shadow-lg transition hover:bg-sky-600"
               >
                 <div className="flex items-center justify-between">
                   <Video className="h-5 w-5" />
@@ -1023,7 +1023,7 @@ export function ArFieldView({
               <button
                 type="button"
                 onClick={() => void handleLaunchSimulator()}
-                className={`flex flex-col justify-between gap-3 rounded-2xl border p-4 text-left transition ${
+                className={`flex flex-col justify-between gap-3 rounded-lg border p-4 text-left transition ${
                   caps.immersiveAr !== 'yes'
                     ? 'border-emerald-400 bg-emerald-600 text-white shadow-xl ring-2 ring-emerald-300/60 hover:bg-emerald-500'
                     : 'border-white/20 bg-white/10 text-white hover:bg-white/15'
@@ -1072,7 +1072,7 @@ export function ArFieldView({
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-start justify-between gap-2">
             {/* Tarjeta principal de estado / guía */}
-            <div className={`pointer-events-auto max-w-md flex-1 rounded-2xl p-3 ${cardSurface}`}>
+            <div className={`pointer-events-auto max-w-md flex-1 rounded-lg p-3 ${cardSurface}`}>
               {activeMode === 'camera-sensors' ? (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1081,7 +1081,7 @@ export function ArFieldView({
                       <span>Cámara Live + Sensores</span>
                     </span>
                     <span className="rounded-full bg-sky-600/80 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-white">
-                      {telemetry.sensorActive ? 'Giroscopio ✓' : 'Arrastre táctil'}
+                      {telemetry.sensorActive ? 'Giroscopio activo' : 'Arrastre táctil'}
                     </span>
                   </div>
                   <p className={`text-[10.5px] leading-snug ${subText}`}>
@@ -1171,7 +1171,7 @@ export function ArFieldView({
                       }
                     >
                       {telemetry.reticleMode === 'hit-test' || telemetry.reticleMode === 'simulator'
-                        ? `Superficie estable ✓ (${telemetry.reticlePos.x.toFixed(2)}, ${telemetry.reticlePos.z.toFixed(2)} m)`
+                        ? `Superficie estable (${telemetry.reticlePos.x.toFixed(2)}, ${telemetry.reticlePos.z.toFixed(2)} m)`
                         : telemetry.reticleMode === 'fallback-2m'
                           ? 'Respaldo 2 m frente a cámara (listo para fijar)'
                           : 'Buscando piso...'}
@@ -1217,7 +1217,7 @@ export function ArFieldView({
                         Objetivo más cercano
                       </p>
                       <p className="truncate text-sm font-black sm:text-base">
-                        {nearest ? nearest.target.label : 'Todos los puntos completados ✓'}
+                        {nearest ? nearest.target.label : 'Todos los puntos completados'}
                       </p>
                       {nearest?.target.subLabel && (
                         <p className={`text-[11px] ${subText}`}>
@@ -1280,22 +1280,22 @@ export function ArFieldView({
             {/* Esquina superior derecha: Log AR en vivo + FPS + Modo Sol Fuerte + Botón de emergencia */}
             <div className="pointer-events-auto flex flex-col items-end gap-1.5">
               <div className="flex flex-wrap items-center justify-end gap-1.5">
-                <span className="inline-flex items-center gap-1 rounded-xl border border-white/20 bg-slate-950/80 px-2.5 py-2 font-mono-tabular text-[11px] font-bold text-emerald-300 backdrop-blur-md">
-                  <Activity className="h-3.5 w-3.5" />
+                <span className="inline-flex items-center gap-1 rounded-md border border-[#2C312D] bg-[#181B19]/92 px-2.5 py-1.5 font-data text-[11px] font-semibold text-[#8CD3A4]">
+                  <Activity size={14} strokeWidth={1.65} />
                   <span>{telemetry.fps} FPS</span>
                 </span>
 
                 <button
                   type="button"
                   onClick={() => setHighSunMode((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
                     highSunMode
-                      ? 'border-2 border-black bg-amber-300 text-black shadow-md'
-                      : 'border border-white/25 bg-slate-950/80 text-amber-200 backdrop-blur-md hover:bg-slate-900'
+                      ? 'border-2 border-black bg-white text-black'
+                      : 'border border-[#2C312D] bg-[#181B19]/92 text-[#ECEEEB] hover:bg-[#222623]'
                   }`}
                 >
-                  <Sun className="h-4 w-4" />
-                  <span>Modo Sol Fuerte</span>
+                  <Sun size={14} strokeWidth={1.65} />
+                  <span>Sol Fuerte</span>
                 </button>
 
                 <button
@@ -1407,7 +1407,7 @@ export function ArFieldView({
         {/* ZONA INFERIOR */}
         <div className="flex flex-col gap-2">
           {showReanchorPicker && step === 'active' && activeMode !== 'camera-sensors' && (
-            <div className={`pointer-events-auto max-w-md rounded-2xl p-3 ${cardSurface}`}>
+            <div className={`pointer-events-auto max-w-md rounded-lg p-3 ${cardSurface}`}>
               <p className="text-xs font-extrabold">Re-anclar deriva SLAM sobre punto conocido</p>
               <p className={`mt-0.5 text-[11px] ${subText}`}>
                 Apunta la retícula exactamente al pie del poste o planta elegido y confirma:
@@ -1439,7 +1439,7 @@ export function ArFieldView({
           <div className="flex flex-wrap items-end justify-between gap-2">
             {/* D-pad táctil para Simulador AR o pasos de 1 m en Cámara Live + Sensores */}
             {(activeMode === 'simulator' || activeMode === 'camera-sensors') && (
-              <div className={`pointer-events-auto flex items-center gap-2 rounded-2xl p-2 ${cardSurface}`}>
+              <div className={`pointer-events-auto flex items-center gap-2 rounded-lg p-2 ${cardSurface}`}>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -1527,7 +1527,7 @@ export function ArFieldView({
                 <button
                   type="button"
                   onClick={handleFixP1}
-                  className="inline-flex items-center gap-2 rounded-2xl bg-teal-600 px-6 py-3.5 text-sm font-black text-white shadow-xl transition hover:bg-teal-500 active:scale-95"
+                  className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-6 py-3.5 text-sm font-black text-white shadow-xl transition hover:bg-teal-500 active:scale-95"
                 >
                   <MapPin className="h-5 w-5" />
                   <span>Fijar P1 (Origen)</span>
@@ -1540,7 +1540,7 @@ export function ArFieldView({
                     <button
                       type="button"
                       onClick={() => engineRef.current?.simulatorStepForward(4.5)}
-                      className={`inline-flex items-center gap-1.5 rounded-2xl px-4 py-3 text-xs font-extrabold transition ${cardSurface}`}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-3 text-xs font-extrabold transition ${cardSurface}`}
                     >
                       <Footprints className="h-4 w-4" />
                       <span>Avanzar 4.5 m</span>
@@ -1550,7 +1550,7 @@ export function ArFieldView({
                   <button
                     type="button"
                     onClick={handleToggleMirror}
-                    className={`inline-flex items-center gap-1.5 rounded-2xl px-4 py-3 text-xs font-extrabold transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-3 text-xs font-extrabold transition ${
                       mirrorSide ? 'bg-purple-600 text-white' : cardSurface
                     }`}
                   >
@@ -1561,7 +1561,7 @@ export function ArFieldView({
                   <button
                     type="button"
                     onClick={handleFixP2}
-                    className="inline-flex items-center gap-2 rounded-2xl bg-emerald-600 px-6 py-3.5 text-sm font-black text-white shadow-xl transition hover:bg-emerald-500 active:scale-95"
+                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-6 py-3.5 text-sm font-black text-white shadow-xl transition hover:bg-emerald-500 active:scale-95"
                   >
                     <Compass className="h-5 w-5" />
                     <span>Fijar Dirección P2</span>
@@ -1575,7 +1575,7 @@ export function ArFieldView({
                     type="button"
                     disabled={!nearest}
                     onClick={() => handleMarkActiveTarget('marked')}
-                    className="inline-flex items-center gap-1.5 rounded-2xl bg-amber-400 px-4 py-3 text-xs font-black text-slate-950 shadow-lg transition hover:bg-amber-300 active:scale-95 disabled:opacity-45 sm:text-sm"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-4 py-3 text-xs font-black text-slate-950 shadow-lg transition hover:bg-amber-300 active:scale-95 disabled:opacity-45 sm:text-sm"
                   >
                     <Check className="h-4 w-4" />
                     <span>Marcar Trazado</span>
@@ -1585,7 +1585,7 @@ export function ArFieldView({
                     type="button"
                     disabled={!nearest}
                     onClick={() => handleMarkActiveTarget('done')}
-                    className="inline-flex items-center gap-1.5 rounded-2xl bg-emerald-500 px-4 py-3 text-xs font-black text-slate-950 shadow-lg transition hover:bg-emerald-400 active:scale-95 disabled:opacity-45 sm:text-sm"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-3 text-xs font-black text-slate-950 shadow-lg transition hover:bg-emerald-400 active:scale-95 disabled:opacity-45 sm:text-sm"
                   >
                     <CheckCircle2 className="h-4 w-4" />
                     <span>Marcar Cavado / Listo</span>
@@ -1599,7 +1599,7 @@ export function ArFieldView({
                           setReanchorTargetId(nearest?.target.id ?? targets[0]?.id ?? '');
                           setShowReanchorPicker((v) => !v);
                         }}
-                        className={`inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-3 text-xs font-extrabold transition ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-3 text-xs font-extrabold transition ${
                           showReanchorPicker ? 'bg-sky-600 text-white' : cardSurface
                         }`}
                       >
@@ -1610,7 +1610,7 @@ export function ArFieldView({
                       <button
                         type="button"
                         onClick={handleRecalibrate}
-                        className={`inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-3 text-xs font-extrabold transition ${cardSurface}`}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-3 text-xs font-extrabold transition ${cardSurface}`}
                       >
                         <RefreshCw className="h-4 w-4" />
                         <span>Recalibrar P1→P2</span>

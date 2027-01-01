@@ -104,14 +104,14 @@ export function CoverageRadarWidget({
     if (report.usgs3dep.status !== 'out-of-coverage') {
       parts.push(
         report.usgs3dep.status === 'ok' && report.usgs3dep.totalProducts > 0
-          ? 'USGS 3DEP ✓'
-          : 'USGS 3DEP 0',
+          ? 'USGS 3DEP'
+          : 'USGS 0',
       );
     } else if (report.igac.status !== 'out-of-coverage') {
       if (report.igac.status === 'ok' && report.igac.products.length > 0) {
-        parts.push('IGAC ✓');
+        parts.push('IGAC OK');
       } else if (report.igac.status === 'cors-blocked') {
-        parts.push('IGAC ↗');
+        parts.push('IGAC');
       } else {
         parts.push('IGAC 0');
       }
@@ -128,43 +128,56 @@ export function CoverageRadarWidget({
 
   return (
     <div ref={containerRef} className="relative">
-      {/* Pastilla compacta en barra superior (visible en 2D y 3D) */}
+      {/* Control compacto de Radar en barra superior */}
       <button
         type="button"
         onClick={() => setIsOpen((v) => !v)}
-        title="Abrir Radar de Cobertura y Precisión (Esri, IGAC, OpenTopography, USGS 3DEP)"
-        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
+        title={`${buildCompactLabel()} — Abrir Radar de Cobertura y Precisión`}
+        className="ui-btn-touch inline-flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition"
+        style={
           isOpen
-            ? 'border-sky-600 bg-sky-700 text-white shadow-xs'
-            : hasOutdatedAlert
-              ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
-              : 'border-sky-200 bg-sky-50/90 text-sky-950 hover:bg-sky-100'
-        }`}
+            ? {
+                borderColor: 'var(--accent-primary)',
+                backgroundColor: 'var(--accent-primary-tint)',
+                color: 'var(--accent-primary)',
+              }
+            : {
+                borderColor: 'var(--border-hairline)',
+                backgroundColor: 'var(--bg-surface)',
+                color: 'var(--text-primary)',
+              }
+        }
       >
+        <span
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{
+            backgroundColor: hasOutdatedAlert
+              ? 'var(--accent-earth)'
+              : report
+                ? 'var(--accent-primary)'
+                : 'var(--text-muted)',
+          }}
+        />
         {isScanning ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          <Loader2 size={14} strokeWidth={1.65} className="shrink-0 animate-spin text-[var(--text-secondary)]" />
         ) : (
-          <Radar className="h-3.5 w-3.5 shrink-0" />
+          <Radar size={15} strokeWidth={1.65} className="shrink-0 text-[var(--text-secondary)]" />
         )}
-        <span className="max-w-[270px] truncate font-mono-tabular sm:max-w-[340px]">
-          {buildCompactLabel()}
-        </span>
+        <span className="hidden xl:inline">Radar</span>
       </button>
 
       {/* Panel flotante "Radar de Cobertura y Precisión" */}
       {isOpen && (
-        <div className="absolute right-0 z-[1200] mt-2 flex max-h-[82vh] w-[360px] max-w-[94vw] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:w-[440px]">
+        <div className="ui-modal absolute right-0 z-[1200] mt-2 flex max-h-[82vh] w-[360px] max-w-[94vw] flex-col overflow-hidden rounded-lg sm:w-[440px]">
           {/* Encabezado */}
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 py-2.5">
             <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-700 text-white">
-                <Radar className="h-4 w-4" />
-              </div>
+              <Radar size={16} strokeWidth={1.65} className="text-[var(--accent-water)]" />
               <div>
-                <h3 className="text-xs font-extrabold text-slate-900 sm:text-sm">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)] sm:text-[13px]">
                   Radar de Cobertura y Precisión
                 </h3>
-                <p className="font-mono-tabular text-[10.5px] text-slate-500">
+                <p className="font-data text-[10.5px] text-[var(--text-secondary)]">
                   Zona {centroidGps.lat.toFixed(4)}, {centroidGps.lng.toFixed(4)}
                   {report?.fromCache ? ' · caché' : ''}
                 </p>
@@ -174,9 +187,9 @@ export function CoverageRadarWidget({
               type="button"
               onClick={() => setIsOpen(false)}
               aria-label="Cerrar panel de radar"
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+              className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-4 w-4" />
+              <X size={15} strokeWidth={1.65} />
             </button>
           </div>
 

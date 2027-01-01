@@ -88,27 +88,25 @@ export function PlotManagerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1350] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[1350] flex items-center justify-center bg-black/45 p-3"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="ui-modal flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg">
         {/* Encabezado */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-700 text-white">
-              <HardDrive className="h-4 w-4" />
-            </div>
+            <HardDrive size={18} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-extrabold text-slate-900 sm:text-base">{t('pmTitle')}</h2>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
-                  <CheckCircle2 className="h-3 w-3" />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">{t('pmTitle')}</h2>
+                <span className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                  <CheckCircle2 size={11} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
                   {autoSaveStatus === 'saving' ? t('savingOfflineBadge') : t('savedOfflineBadge')}
                 </span>
               </div>
-              <p className="text-xs text-slate-500">{t('pmSubtitle')}</p>
+              <p className="text-xs text-[var(--text-secondary)]">{t('pmSubtitle')}</p>
             </div>
           </div>
 
@@ -119,18 +117,18 @@ export function PlotManagerModal({
                 onClose();
                 onNewPlot();
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-teal-800"
+              className="ui-btn-touch inline-flex items-center gap-1 rounded-md border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-primary-hover)]"
             >
-              <PlusCircle className="h-3.5 w-3.5" />
+              <PlusCircle size={14} strokeWidth={1.65} />
               <span>{t('pmNewPlot')}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Cerrar Gestor de Lotes"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-5 w-5" />
+              <X size={16} strokeWidth={1.65} />
             </button>
           </div>
         </div>

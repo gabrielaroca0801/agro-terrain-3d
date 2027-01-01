@@ -1985,49 +1985,73 @@ export function TrellisScene3D({
 
       {/* HUD superior izquierdo: Cámara, Textura Satelital, Rendimiento y alertas */}
       <div className="absolute top-3 left-3 flex flex-col items-start gap-2">
-        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/90 bg-white/94 p-1.5 shadow-sm backdrop-blur-xs">
+        <div className="ui-floating flex flex-wrap items-center gap-1 rounded-lg p-1">
           <button
             type="button"
             onClick={() => {
               setCameraMode('orbit');
               setAutoWalk(false);
             }}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+            className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+            style={
               cameraMode === 'orbit'
-                ? 'bg-emerald-700 text-white shadow-2xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-primary)',
+                    backgroundColor: 'var(--accent-primary)',
+                    color: '#FFFFFF',
+                  }
+                : {
+                    borderColor: 'transparent',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Orbit className="h-3.5 w-3.5" />
+            <Orbit size={14} strokeWidth={1.65} />
             <span>{t('orbit3d')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setCameraMode('walk')}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+            className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+            style={
               cameraMode === 'walk'
-                ? 'bg-emerald-700 text-white shadow-2xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-primary)',
+                    backgroundColor: 'var(--accent-primary)',
+                    color: '#FFFFFF',
+                  }
+                : {
+                    borderColor: 'transparent',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Footprints className="h-3.5 w-3.5" />
+            <Footprints size={14} strokeWidth={1.65} />
             <span>{t('walkRows')}</span>
           </button>
 
-          <div className="h-4 w-px bg-slate-200" />
+          <div className="h-4 w-px bg-[var(--border-hairline)]" />
 
           <button
             type="button"
             onClick={() => setUseSatelliteTexture((v) => !v)}
             title="Proyectar tiles de Esri World Imagery sobre la malla 3D del terreno"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+            className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+            style={
               useSatelliteTexture
-                ? 'bg-sky-700 text-white shadow-2xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-water)',
+                    backgroundColor: 'var(--accent-water-tint)',
+                    color: 'var(--accent-water)',
+                  }
+                : {
+                    borderColor: 'transparent',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Satellite className="h-3.5 w-3.5" />
+            <Satellite size={14} strokeWidth={1.65} />
             <span>{satStatus === 'loading' ? t('loading') : t('satTexture')}</span>
           </button>
 
@@ -2035,22 +2059,40 @@ export function TrellisScene3D({
             type="button"
             onClick={() => setShowUnderground((v) => !v)}
             title="Ver profundidad de enterrado de postes"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+            className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+            style={
               showUnderground
-                ? 'bg-amber-100 text-amber-900'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
+                ? {
+                    borderColor: 'var(--accent-earth)',
+                    backgroundColor: 'var(--accent-earth-tint)',
+                    color: 'var(--accent-earth)',
+                  }
+                : {
+                    borderColor: 'transparent',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Eye className="h-3.5 w-3.5" />
+            <Eye size={14} strokeWidth={1.65} />
             <span>{t('buried')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowLabels((v) => !v)}
-            className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
-              showLabels ? 'bg-slate-200/80 text-slate-800' : 'text-slate-500 hover:bg-slate-100'
-            }`}
+            className="h-7 rounded-md border px-2 text-[11px] font-medium transition"
+            style={
+              showLabels
+                ? {
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--text-primary)',
+                  }
+                : {
+                    borderColor: 'transparent',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
             {t('labels')}
           </button>
@@ -2059,25 +2101,33 @@ export function TrellisScene3D({
             type="button"
             onClick={() => setShowPerfHud((v) => !v)}
             title="Mostrar/ocultar telemetría de rendimiento (FPS, draw calls, LOD)"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+            className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+            style={
               showPerfHud
-                ? 'bg-slate-900 text-emerald-300'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
+                ? {
+                    borderColor: 'var(--text-primary)',
+                    backgroundColor: 'var(--text-primary)',
+                    color: 'var(--bg-surface)',
+                  }
+                : {
+                    borderColor: 'transparent',
+                    color: 'var(--text-secondary)',
+                  }
+            }
           >
-            <Activity className="h-3.5 w-3.5" />
+            <Activity size={14} strokeWidth={1.65} />
             <span>{t('performance')}</span>
           </button>
 
-          <span className="inline-flex items-center gap-1 px-1.5 font-mono-tabular text-[11px] font-bold text-amber-800">
-            <Sun className="h-3.5 w-3.5 text-amber-500" />
+          <span className="font-data inline-flex items-center gap-1 px-1.5 text-[11px] font-medium text-[var(--accent-earth)]">
+            <Sun size={14} strokeWidth={1.65} />
             {formatSolarHour(solarConfig.hourOfDay)}
           </span>
         </div>
 
         {/* Badge opcional de Modo Rendimiento (FPS, Draw Calls, LOD, Worker ms) */}
         {showPerfHud && (
-          <div className="pointer-events-none flex flex-wrap items-center gap-2 rounded-lg bg-slate-900/85 px-2.5 py-1 font-mono-tabular text-[10.5px] font-semibold text-slate-100 shadow-xs backdrop-blur-xs">
+          <div className="pointer-events-none flex flex-wrap items-center gap-2 rounded-md border border-[#2C312D] bg-[#181B19]/95 px-2.5 py-1 font-data text-[10.5px] font-medium text-[#ECEEEB]">
             <span className={perfStats.fps >= 45 ? 'text-emerald-400' : 'text-amber-300'}>
               {perfStats.fps} FPS
             </span>
@@ -2100,7 +2150,7 @@ export function TrellisScene3D({
           contourAnalysis &&
           rowAlignment &&
           onAlignRowsToContour && (
-            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-sky-200/90 bg-white/94 px-2 py-1 shadow-xs backdrop-blur-xs">
+            <div className="ui-floating flex flex-wrap items-center gap-1 rounded-lg px-1.5 py-1">
               <WaterLayersToolbar
                 compact
                 layers={waterLayers}
@@ -2115,14 +2165,23 @@ export function TrellisScene3D({
                   type="button"
                   onClick={onToggleIrrigationNetwork}
                   title="Mostrar/ocultar Red de Riego por Goteo y Tanque 3D"
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-bold transition ${
+                  className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+                  style={
                     showIrrigationNetwork
-                      ? 'border-blue-600 bg-blue-600 text-white shadow-2xs'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-blue-50'
-                  }`}
+                      ? {
+                          borderColor: 'var(--accent-water)',
+                          backgroundColor: 'var(--accent-water-tint)',
+                          color: 'var(--accent-water)',
+                        }
+                      : {
+                          borderColor: 'var(--border-hairline)',
+                          backgroundColor: 'var(--bg-surface)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
                 >
-                  <Droplets className="h-3 w-3" />
-                  <span>Red Riego</span>
+                  <Droplets size={13} strokeWidth={1.65} />
+                  <span>Riego</span>
                 </button>
               )}
             </div>
@@ -2130,7 +2189,7 @@ export function TrellisScene3D({
 
         {/* Selector de fuente satelital 3D (Esri HD | MapTiler HD | Sentinel-2 2025) */}
         {useSatelliteTexture && (
-          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-sky-200/90 bg-white/95 p-1 text-[10.5px] font-bold shadow-xs backdrop-blur-xs">
+          <div className="ui-floating flex flex-wrap items-center gap-1 rounded-lg p-1 text-[11px] font-medium">
             <span className="px-1.5 text-[10px] font-semibold text-slate-500">Fuente 3D:</span>
             {SATELLITE_IMAGERY_IDS.map((id) => {
               const def = IMAGERY_LAYERS[id];
@@ -2186,10 +2245,16 @@ export function TrellisScene3D({
         )}
 
         {structure.stats.hasCriticalAlerts && (
-          <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50/95 px-3 py-1.5 text-xs font-semibold text-red-900 shadow-xs backdrop-blur-xs">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+          <div
+            className="ui-floating flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium"
+            style={{
+              borderColor: 'var(--accent-danger)',
+              color: 'var(--accent-danger)',
+            }}
+          >
+            <AlertTriangle size={14} strokeWidth={1.65} className="shrink-0" />
             <span>
-              Tramos/postes críticos en rojo ({structure.stats.criticalSpanCount} vanos ·{' '}
+              Tramos/postes críticos ({structure.stats.criticalSpanCount} vanos ·{' '}
               {structure.stats.criticalPostCount} postes)
             </span>
           </div>
@@ -2282,7 +2347,7 @@ export function TrellisScene3D({
             const internalPts = slopeConfig.fieldCalibration?.internalPoints ?? [];
 
             return (
-              <div className="max-h-[74vh] w-[345px] max-w-[92vw] overflow-y-auto select-none rounded-2xl border border-slate-200 bg-white/97 p-3.5 text-xs shadow-xl backdrop-blur-sm sm:w-[385px]">
+              <div className="ui-modal max-h-[74vh] w-[345px] max-w-[92vw] overflow-y-auto select-none rounded-lg p-3.5 text-xs sm:w-[385px]">
                 {/* Encabezado */}
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
@@ -2432,7 +2497,7 @@ export function TrellisScene3D({
                           : 'bg-slate-200 text-slate-500'
                       }`}
                     >
-                      {inUs ? 'EE. UU. ✓' : 'Solo EE. UU.'}
+                      {inUs ? 'EE. UU.' : 'Solo EE. UU.'}
                     </span>
                   </button>
                 </div>
@@ -2805,7 +2870,7 @@ export function TrellisScene3D({
             );
           })()}
 
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/90 bg-white/94 px-3 py-1.5 text-[11px] text-slate-600 shadow-xs backdrop-blur-xs">
+          <div className="ui-floating flex flex-wrap items-center gap-2 rounded-lg px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
             {cameraMode === 'orbit' ? (
               (() => {
                 const activeSource = resolveElevationSourceId(slopeConfig);
@@ -2896,7 +2961,7 @@ export function TrellisScene3D({
         {/* Controles derechos: Línea de Tiempo de Crecimiento 3D (Mes 0–24) + Vistas rápidas */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           {onChangeGrowthMonth && growthState && (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200/90 bg-white/95 px-2.5 py-1.5 text-[11px] shadow-sm backdrop-blur-xs">
+            <div className="ui-floating flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => {
@@ -2906,13 +2971,22 @@ export function TrellisScene3D({
                   setIsGrowthPlaying((v) => !v);
                 }}
                 title={isGrowthPlaying ? 'Pausar simulación de crecimiento' : 'Animar crecimiento de Mes 0 a Mes 24 (~10 s)'}
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-bold transition ${
+                className="inline-flex h-7 items-center gap-1 rounded-md border px-2 font-medium transition"
+                style={
                   isGrowthPlaying
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200 hover:bg-emerald-100'
-                }`}
+                    ? {
+                        borderColor: 'var(--accent-primary)',
+                        backgroundColor: 'var(--accent-primary)',
+                        color: '#FFFFFF',
+                      }
+                    : {
+                        borderColor: 'var(--border-hairline)',
+                        backgroundColor: 'var(--bg-subtle)',
+                        color: 'var(--text-primary)',
+                      }
+                }
               >
-                {isGrowthPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                {isGrowthPlaying ? <Pause size={12} strokeWidth={1.65} /> : <Play size={12} strokeWidth={1.65} />}
                 <span>{isGrowthPlaying ? 'Pausa' : 'Crecer'}</span>
               </button>
 
@@ -2920,18 +2994,27 @@ export function TrellisScene3D({
                 type="button"
                 onClick={() => setLoopGrowthAnim((v) => !v)}
                 title={loopGrowthAnim ? 'Bucle activado' : 'Bucle desactivado'}
-                className={`rounded-md p-1 transition ${
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md border transition"
+                style={
                   loopGrowthAnim
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
-                }`}
+                    ? {
+                        borderColor: 'var(--text-primary)',
+                        backgroundColor: 'var(--text-primary)',
+                        color: 'var(--bg-surface)',
+                      }
+                    : {
+                        borderColor: 'var(--border-hairline)',
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-secondary)',
+                      }
+                }
               >
-                <Repeat className="h-3 w-3" />
+                <Repeat size={12} strokeWidth={1.65} />
               </button>
 
               <div className="flex items-center gap-1.5">
-                <Sprout className="h-3.5 w-3.5 text-emerald-700" />
-                <span className="font-mono-tabular font-extrabold text-slate-900">
+                <Sprout size={14} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
+                <span className="font-data font-semibold text-[var(--text-primary)]">
                   Mes {Math.round(growthMonth)}/24
                 </span>
               </div>
@@ -2947,10 +3030,10 @@ export function TrellisScene3D({
                   setIsGrowthPlaying(false);
                   onChangeGrowthMonth(Number(e.target.value));
                 }}
-                className="h-1.5 w-24 cursor-pointer accent-emerald-700 sm:w-28"
+                className="w-24 sm:w-28"
               />
 
-              <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 ring-1 ring-emerald-200/80">
+              <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
                 {growthState.stageName}
               </span>
 

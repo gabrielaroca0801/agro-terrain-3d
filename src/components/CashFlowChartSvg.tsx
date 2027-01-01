@@ -28,9 +28,8 @@ function formatFullMoney(value: number, currency: 'COP' | 'USD'): string {
 }
 
 /**
- * Gráfica financiera interactiva en SVG puro (sin librerías externas):
- * - Barras: flujo neto mensual (verde positivo / rojo inversión).
- * - Línea: flujo acumulado (Mes 0–24) cruzando la línea horizontal $0 (Punto de Equilibrio).
+ * Gráfica financiera interactiva en SVG puro usando los tokens CSS del tema activo
+ * y tipografía .font-data en ejes y tooltips.
  */
 export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
   const [hoveredMonth, setHoveredMonth] = useState<number | null>(null);
@@ -56,7 +55,6 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
     if (r.cumulativeCashFlow > maxVal) maxVal = r.cumulativeCashFlow;
   }
 
-  // Margen visual 12% arriba y abajo
   const spanRaw = Math.max(100, maxVal - minVal);
   const yMin = minVal - spanRaw * 0.1;
   const yMax = maxVal + spanRaw * 0.14;
@@ -73,7 +71,6 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
     .map((r, i) => `${xCenter(i).toFixed(1)},${yPos(r.cumulativeCashFlow).toFixed(1)}`)
     .join(' ');
 
-  // 5 marcas de eje Y incluyendo $0
   const yTicks = [yMin, yMin * 0.5, 0, yMax * 0.5, yMax].filter(
     (v, idx, arr) => idx === 0 || Math.abs(v - arr[idx - 1]) > ySpan * 0.08,
   );
@@ -83,7 +80,7 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
 
   return (
     <div className="space-y-2">
-      <div className="w-full overflow-x-auto rounded-xl border border-slate-200 bg-white p-2">
+      <div className="w-full overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="h-auto w-full min-w-[500px] select-none"
@@ -102,17 +99,16 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
                   y1={y}
                   x2={width - padR}
                   y2={y}
-                  stroke={isZero ? '#0f172a' : '#e2e8f0'}
-                  strokeWidth={isZero ? 1.5 : 0.8}
+                  stroke={isZero ? 'var(--text-primary)' : 'var(--border-hairline)'}
+                  strokeWidth={isZero ? 1.3 : 0.8}
                   strokeDasharray={isZero ? '5 3' : '3 3'}
                 />
                 <text
                   x={padL - 6}
                   y={y + 3.5}
                   textAnchor="end"
-                  className={`font-mono-tabular text-[9.5px] ${
-                    isZero ? 'fill-slate-900 font-extrabold' : 'fill-slate-500 font-semibold'
-                  }`}
+                  className={`font-data text-[9.5px] ${isZero ? 'font-semibold' : 'font-medium'}`}
+                  fill={isZero ? 'var(--text-primary)' : 'var(--text-secondary)'}
                 >
                   {isZero ? '$0' : formatCompactMoney(val, currency)}
                 </text>
@@ -135,9 +131,9 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
                 y={barTop}
                 width={barW}
                 height={barH}
-                rx={2.5}
-                fill={isPos ? (isHov ? '#059669' : '#34d399') : isHov ? '#dc2626' : '#f87171'}
-                fillOpacity={isHov ? 0.9 : 0.65}
+                rx={2}
+                fill={isPos ? 'var(--accent-primary)' : 'var(--accent-danger)'}
+                fillOpacity={isHov ? 0.82 : 0.45}
               />
             );
           })}
@@ -145,8 +141,8 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
           {/* Línea de flujo acumulado */}
           <polyline
             fill="none"
-            stroke="#1d4ed8"
-            strokeWidth={2.4}
+            stroke="var(--accent-water)"
+            strokeWidth={2.2}
             strokeLinejoin="round"
             strokeLinecap="round"
             points={cumLinePoints}
@@ -160,36 +156,37 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
                 y1={padT}
                 x2={xCenter(beMonth)}
                 y2={padT + plotH}
-                stroke="#059669"
-                strokeWidth={1.2}
+                stroke="var(--accent-primary)"
+                strokeWidth={1.1}
                 strokeDasharray="3 3"
               />
               <circle
                 cx={xCenter(beMonth)}
                 cy={yPos(months[beMonth].cumulativeCashFlow)}
-                r={6.5}
-                fill="#10b981"
-                fillOpacity={0.25}
-                stroke="#059669"
-                strokeWidth={1.5}
+                r={6}
+                fill="var(--accent-primary)"
+                fillOpacity={0.2}
+                stroke="var(--accent-primary)"
+                strokeWidth={1.4}
               />
               <circle
                 cx={xCenter(beMonth)}
                 cy={yPos(months[beMonth].cumulativeCashFlow)}
-                r={3.8}
-                fill="#059669"
-                stroke="#ffffff"
-                strokeWidth={1.5}
+                r={3.5}
+                fill="var(--accent-primary)"
+                stroke="var(--bg-surface)"
+                strokeWidth={1.4}
               />
               <g
                 transform={`translate(${Math.min(width - 66, Math.max(padL + 46, xCenter(beMonth)))}, ${padT + 9})`}
               >
-                <rect x={-42} y={-9} width={84} height={17} rx={4} fill="#065f46" />
+                <rect x={-42} y={-9} width={84} height={17} rx={4} fill="var(--accent-primary)" />
                 <text
                   x={0}
                   y={2.5}
                   textAnchor="middle"
-                  className="font-mono-tabular fill-white text-[9px] font-bold"
+                  className="font-data text-[9px] font-semibold"
+                  fill="#FFFFFF"
                 >
                   Equilibrio: M{beMonth}
                 </text>
@@ -216,16 +213,16 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
                     y={padT}
                     width={stepX}
                     height={plotH}
-                    fill="#0f172a"
-                    fillOpacity={0.05}
+                    fill="var(--text-primary)"
+                    fillOpacity={0.04}
                   />
                 )}
                 <circle
                   cx={cx}
                   cy={cy}
-                  r={isHov ? 4.4 : 2.3}
-                  fill="#1d4ed8"
-                  stroke="#ffffff"
+                  r={isHov ? 4.2 : 2.2}
+                  fill="var(--accent-water)"
+                  stroke="var(--bg-surface)"
                   strokeWidth={1.1}
                 />
                 {showLabel && (
@@ -233,9 +230,8 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
                     x={cx}
                     y={height - 10}
                     textAnchor="middle"
-                    className={`font-mono-tabular text-[9.5px] font-bold ${
-                      isHov ? 'fill-slate-900' : 'fill-slate-500'
-                    }`}
+                    className="font-data text-[9.5px] font-medium"
+                    fill={isHov ? 'var(--text-primary)' : 'var(--text-secondary)'}
                   >
                     M{r.month}
                   </text>
@@ -254,37 +250,51 @@ export function CashFlowChartSvg({ report }: CashFlowChartSvgProps) {
       </div>
 
       {/* Leyenda y detalle del mes seleccionado */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-[11px]">
-        <div className="flex flex-wrap items-center gap-3 font-semibold text-slate-600">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-3 font-medium text-[var(--text-secondary)]">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-emerald-400 ring-1 ring-emerald-600" />
+            <span
+              className="h-2.5 w-2.5 rounded-[2px]"
+              style={{ backgroundColor: 'var(--accent-primary)', opacity: 0.7 }}
+            />
             Flujo positivo
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-red-400 ring-1 ring-red-600" />
+            <span
+              className="h-2.5 w-2.5 rounded-[2px]"
+              style={{ backgroundColor: 'var(--accent-danger)', opacity: 0.7 }}
+            />
             Inversión / negativo
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3.5 rounded bg-blue-700" />
+            <span
+              className="h-0.5 w-3.5"
+              style={{ backgroundColor: 'var(--accent-water)' }}
+            />
             Acumulado
           </span>
         </div>
 
         {hoveredRow ? (
-          <div className="font-mono-tabular flex flex-wrap items-center gap-2 font-bold text-slate-800">
-            <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-white">
-              Mes {hoveredRow.month} · {hoveredRow.stageName}
+          <div className="font-data flex flex-wrap items-center gap-2 font-semibold text-[var(--text-primary)]">
+            <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px]">
+              M{hoveredRow.month} · {hoveredRow.stageName}
             </span>
-            <span className="text-slate-600">{hoveredRow.harvestKg.toFixed(0)} kg</span>
-            <span className={hoveredRow.netCashFlow >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+            <span className="text-[var(--text-secondary)]">{hoveredRow.harvestKg.toFixed(0)} kg</span>
+            <span
+              style={{
+                color:
+                  hoveredRow.netCashFlow >= 0 ? 'var(--accent-primary)' : 'var(--accent-danger)',
+              }}
+            >
               Neto: {formatFullMoney(hoveredRow.netCashFlow, currency)}
             </span>
-            <span className="text-blue-800">
+            <span style={{ color: 'var(--accent-water)' }}>
               Acum: {formatFullMoney(hoveredRow.cumulativeCashFlow, currency)}
             </span>
           </div>
         ) : (
-          <span className="text-[10.5px] text-slate-400">
+          <span className="text-[10.5px] text-[var(--text-muted)]">
             Pasa el cursor o toca cualquier mes (M0–M24) para ver el detalle financiero
           </span>
         )}

@@ -593,9 +593,9 @@ export function PlantLayoutPanel({
         <div className="grid grid-cols-3 gap-1.5">
           {(
             [
-              { id: 'maracuya_only', label: 'Maracuyá', dot: 'bg-green-600' },
-              { id: 'granadilla_only', label: 'Granadilla', dot: 'bg-purple-600' },
-              { id: 'split_blocks', label: '2 Bloques', dot: 'bg-gradient-to-r from-green-600 to-purple-600' },
+              { id: 'maracuya_only', label: 'Maracuyá', colors: ['#1E5631'] },
+              { id: 'granadilla_only', label: 'Granadilla', colors: ['#6B3FA0'] },
+              { id: 'split_blocks', label: '2 Bloques', colors: ['#1E5631', '#6B3FA0'] },
             ] as const
           ).map((opt) => {
             const active = config.cropZoneMode === opt.id;
@@ -604,13 +604,21 @@ export function PlantLayoutPanel({
                 key={opt.id}
                 type="button"
                 onClick={() => onChangeConfig({ cropZoneMode: opt.id })}
-                className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-semibold transition ${
+                className={`flex flex-col items-center gap-1 rounded-md border px-2 py-2 text-[11px] font-medium transition ${
                   active
-                    ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-tint)] font-semibold text-[var(--accent-primary)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                 }`}
               >
-                <span className={`h-2.5 w-2.5 rounded-full ${opt.dot}`} />
+                <span className="inline-flex items-center gap-0.5">
+                  {opt.colors.map((c) => (
+                    <span
+                      key={c}
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: c }}
+                    />
+                  ))}
+                </span>
                 <span>{opt.label}</span>
               </button>
             );

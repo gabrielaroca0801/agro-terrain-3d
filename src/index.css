@@ -1,58 +1,354 @@
 @import "tailwindcss";
 
+/* ============================================================================
+   AGRO TERRAIN — SISTEMA DE DISEÑO TÉCNICO GIS / CAD
+   3 Temas semánticos: Estudio Día (Piedra Cartográfica), Grafito Técnico, Sol Fuerte
+   ============================================================================ */
+
+:root,
+[data-theme='day'] {
+  color-scheme: light;
+  --bg-app: #F5F4F0;
+  --bg-surface: #FFFFFF;
+  --bg-surface-floating: rgba(255, 255, 255, 0.94);
+  --bg-subtle: #ECEAE3;
+  --border-hairline: #DCDAD0;
+  --border-strong: #C6C3B7;
+  --text-primary: #181A17;
+  --text-secondary: #595D56;
+  --text-muted: #82867E;
+  --accent-primary: #1E5631;
+  --accent-primary-hover: #164225;
+  --accent-primary-tint: #EBF2ED;
+  --accent-water: #1D5B8C;
+  --accent-water-tint: #EBF2F7;
+  --accent-earth: #9A4D21;
+  --accent-earth-tint: #F7EFEA;
+  --accent-danger: #B42318;
+  --accent-danger-tint: #FBECEB;
+  --shadow-float: 0 1px 2px rgba(20, 22, 19, 0.05);
+  --shadow-modal: 0 8px 24px rgba(20, 22, 19, 0.10);
+  --border-control-width: 1px;
+}
+
+[data-theme='graphite'] {
+  color-scheme: dark;
+  --bg-app: #111312;
+  --bg-surface: #181B19;
+  --bg-surface-floating: rgba(24, 27, 25, 0.94);
+  --bg-subtle: #222623;
+  --border-hairline: #2C312D;
+  --border-strong: #3C423D;
+  --text-primary: #ECEEEB;
+  --text-secondary: #9CA39B;
+  --text-muted: #727970;
+  --accent-primary: #3B8C57;
+  --accent-primary-hover: #2E7346;
+  --accent-primary-tint: #1A2B20;
+  --accent-water: #4A90C2;
+  --accent-water-tint: #162430;
+  --accent-earth: #C97643;
+  --accent-earth-tint: #2A1F18;
+  --accent-danger: #DF564B;
+  --accent-danger-tint: #2E1A19;
+  --shadow-float: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --border-control-width: 1px;
+}
+
+[data-theme='sunlight'] {
+  color-scheme: light;
+  --bg-app: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-surface-floating: #FFFFFF;
+  --bg-subtle: #F2F2EF;
+  --border-hairline: #111111;
+  --border-strong: #111111;
+  --text-primary: #000000;
+  --text-secondary: #111111;
+  --text-muted: #262626;
+  --accent-primary: #144324;
+  --accent-primary-hover: #0C2D17;
+  --accent-primary-tint: #E5EFE8;
+  --accent-water: #0E3F66;
+  --accent-water-tint: #E5EFF7;
+  --accent-earth: #783812;
+  --accent-earth-tint: #F6EBE4;
+  --accent-danger: #9B1111;
+  --accent-danger-tint: #FCE8E8;
+  --shadow-float: 0 1px 2px rgba(0, 0, 0, 0.12);
+  --shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.22);
+  --border-control-width: 2px;
+}
+
 @layer base {
+  html,
   body {
-    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
-      Roboto, sans-serif;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
   }
 
+  ::selection {
+    background-color: var(--accent-primary-tint);
+    color: var(--text-primary);
+  }
+
+  .font-data,
   .font-mono-tabular {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }
 }
 
-/* Estilo limpio para el slider de desplazamiento de P4 */
-input[type='range'].agro-slider {
+/* ============================================================================
+   SLIDERS TÉCNICOS MINIMALISTAS (3px riel + 13px perilla limpia)
+   ============================================================================ */
+
+input[type='range'] {
   -webkit-appearance: none;
   appearance: none;
-  height: 8px;
-  border-radius: 9999px;
-  outline: none;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
 }
 
-input[type='range'].agro-slider::-webkit-slider-thumb {
+input[type='range']::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+}
+
+input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 13px;
+  height: 13px;
+  margin-top: -5px;
   border-radius: 9999px;
-  background: #d97706;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
-  cursor: grab;
-  transition: transform 0.12s ease, background-color 0.12s ease;
+  background: var(--accent-primary);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--accent-primary);
+  transition: transform 0.1s ease, background-color 0.1s ease;
 }
 
-input[type='range'].agro-slider::-webkit-slider-thumb:hover {
+input[type='range']::-webkit-slider-thumb:hover {
   transform: scale(1.1);
-  background: #b45309;
+  background: var(--accent-primary-hover);
 }
 
-input[type='range'].agro-slider::-webkit-slider-thumb:active {
-  cursor: grabbing;
-  transform: scale(1.14);
-}
-
-input[type='range'].agro-slider::-moz-range-thumb {
-  width: 20px;
-  height: 20px;
+input[type='range']::-moz-range-track {
+  height: 3px;
   border-radius: 9999px;
-  background: #d97706;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
-  cursor: grab;
+  background: var(--border-strong);
 }
+
+input[type='range']::-moz-range-progress {
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--accent-primary);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--accent-primary);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--accent-primary);
+}
+
+/* ============================================================================
+   PRIMITIVAS DE INTERFAZ GIS / CAD
+   ============================================================================ */
+
+.ui-surface {
+  background-color: var(--bg-surface);
+  border-color: var(--border-hairline);
+  color: var(--text-primary);
+}
+
+.ui-floating {
+  background-color: var(--bg-surface-floating);
+  border: var(--border-control-width) solid var(--border-hairline);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-float);
+}
+
+.ui-modal {
+  background-color: var(--bg-surface);
+  border: var(--border-control-width) solid var(--border-hairline);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal);
+}
+
+.ui-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.ui-kpi-band {
+  display: grid;
+  background-color: var(--bg-surface);
+  border: var(--border-control-width) solid var(--border-hairline);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* ============================================================================
+   ADAPTACIÓN COHERENTE PARA TEMA GRAFITO TÉCNICO Y SOL FUERTE (ALTO CONTRASTE)
+   (Excluye explícitamente el overlay AR transparente)
+   ============================================================================ */
+
+[data-theme='graphite'] .bg-white,
+[data-theme='graphite'] .bg-white\/95,
+[data-theme='graphite'] .bg-white\/94,
+[data-theme='graphite'] .bg-white\/96,
+[data-theme='graphite'] .bg-white\/97,
+[data-theme='graphite'] .bg-white\/92 {
+  background-color: var(--bg-surface) !important;
+}
+
+[data-theme='graphite'] .bg-slate-50,
+[data-theme='graphite'] .bg-slate-100,
+[data-theme='graphite'] .bg-slate-50\/80,
+[data-theme='graphite'] .bg-slate-50\/70,
+[data-theme='graphite'] .bg-stone-50 {
+  background-color: var(--bg-subtle) !important;
+}
+
+[data-theme='graphite'] .border-slate-200,
+[data-theme='graphite'] .border-slate-300,
+[data-theme='graphite'] .border-slate-100,
+[data-theme='graphite'] .border-slate-200\/90,
+[data-theme='graphite'] .border-slate-200\/80,
+[data-theme='graphite'] .divide-slate-100 > :not(:first-child),
+[data-theme='graphite'] .divide-slate-200 > :not(:first-child) {
+  border-color: var(--border-hairline) !important;
+}
+
+[data-theme='graphite'] .text-slate-900,
+[data-theme='graphite'] .text-slate-800 {
+  color: var(--text-primary) !important;
+}
+
+[data-theme='graphite'] .text-slate-700,
+[data-theme='graphite'] .text-slate-600 {
+  color: var(--text-secondary) !important;
+}
+
+[data-theme='graphite'] .text-slate-500,
+[data-theme='graphite'] .text-slate-400 {
+  color: var(--text-muted) !important;
+}
+
+[data-theme='graphite'] .bg-emerald-50,
+[data-theme='graphite'] .bg-green-50,
+[data-theme='graphite'] .bg-teal-50 {
+  background-color: var(--accent-primary-tint) !important;
+}
+
+[data-theme='graphite'] .bg-sky-50,
+[data-theme='graphite'] .bg-blue-50,
+[data-theme='graphite'] .bg-indigo-50 {
+  background-color: var(--accent-water-tint) !important;
+}
+
+[data-theme='graphite'] .bg-amber-50,
+[data-theme='graphite'] .bg-orange-50 {
+  background-color: var(--accent-earth-tint) !important;
+}
+
+[data-theme='graphite'] .bg-red-50,
+[data-theme='graphite'] .bg-rose-50 {
+  background-color: var(--accent-danger-tint) !important;
+}
+
+[data-theme='graphite'] .text-emerald-950,
+[data-theme='graphite'] .text-emerald-900,
+[data-theme='graphite'] .text-emerald-800,
+[data-theme='graphite'] .text-green-900,
+[data-theme='graphite'] .text-green-800,
+[data-theme='graphite'] .text-teal-900 {
+  color: #8CD3A4 !important;
+}
+
+[data-theme='graphite'] .text-sky-950,
+[data-theme='graphite'] .text-sky-900,
+[data-theme='graphite'] .text-sky-800,
+[data-theme='graphite'] .text-blue-950,
+[data-theme='graphite'] .text-blue-900,
+[data-theme='graphite'] .text-indigo-900 {
+  color: #8EC0E6 !important;
+}
+
+[data-theme='graphite'] .text-amber-950,
+[data-theme='graphite'] .text-amber-900,
+[data-theme='graphite'] .text-amber-800 {
+  color: #E2A278 !important;
+}
+
+[data-theme='graphite'] .text-red-950,
+[data-theme='graphite'] .text-red-900,
+[data-theme='graphite'] .text-red-800 {
+  color: #F28B82 !important;
+}
+
+[data-theme='graphite'] .border-emerald-200,
+[data-theme='graphite'] .border-emerald-300,
+[data-theme='graphite'] .border-sky-200,
+[data-theme='graphite'] .border-sky-300,
+[data-theme='graphite'] .border-blue-200,
+[data-theme='graphite'] .border-blue-300,
+[data-theme='graphite'] .border-amber-200,
+[data-theme='graphite'] .border-amber-300,
+[data-theme='graphite'] .border-red-200,
+[data-theme='graphite'] .border-red-300 {
+  border-color: var(--border-strong) !important;
+}
+
+[data-theme='graphite'] input:not([type='range']),
+[data-theme='graphite'] select,
+[data-theme='graphite'] textarea {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+/* Tema Sol Fuerte (Campo — Alto Contraste bajo luz solar directa) */
+[data-theme='sunlight'] header,
+[data-theme='sunlight'] aside,
+[data-theme='sunlight'] .ui-surface,
+[data-theme='sunlight'] .ui-floating,
+[data-theme='sunlight'] .ui-modal {
+  border-color: #111111 !important;
+}
+
+[data-theme='sunlight'] .border,
+[data-theme='sunlight'] .border-b,
+[data-theme='sunlight'] .border-r,
+[data-theme='sunlight'] .border-t {
+  border-color: #111111 !important;
+}
+
+[data-theme='sunlight'] .ui-btn-touch {
+  min-height: 44px;
+  border-width: 2px;
+}
+
+[data-theme='sunlight'] .text-slate-500,
+[data-theme='sunlight'] .text-slate-600,
+[data-theme='sunlight'] .text-slate-700 {
+  color: #000000 !important;
+}
+
+/* ============================================================================
+   MAPA SATELITAL, RETÍCULA E IMPRESIÓN
+   ============================================================================ */
 
 /* Realce de nitidez únicamente sobre los tiles satelitales (sin afectar polígonos ni etiquetas) */
 .agro-sat-sharpen .leaflet-tile-pane,
@@ -60,7 +356,6 @@ input[type='range'].agro-slider::-moz-range-thumb {
   filter: contrast(1.12) saturate(1.08);
 }
 
-/* Pulso visual para la mira de Puntero Rápido HD */
 @keyframes agroReticlePulse {
   0% {
     transform: scale(0.85);
@@ -88,6 +383,7 @@ input[type='range'].agro-slider::-moz-range-thumb {
 
   body {
     background: #ffffff !important;
+    color: #000000 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }

@@ -108,23 +108,21 @@ export function HydrologyClimateModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1400] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-[1400] flex items-center justify-center bg-black/45 p-3 sm:p-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="ui-modal flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg">
         {/* Encabezado */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-700 text-white shadow-xs">
-              <CloudSun className="h-5 w-5" />
-            </div>
+            <CloudSun size={18} strokeWidth={1.65} className="text-[var(--accent-water)]" />
             <div>
-              <h2 className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
+              <h2 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                 Hidrología, Curvas de Nivel y Clima Agronómico
               </h2>
-              <p className="font-mono-tabular text-[11px] text-slate-500">
+              <p className="font-data text-[11px] text-[var(--text-secondary)]">
                 {plotName} · {centroidGps.lat.toFixed(4)}, {centroidGps.lng.toFixed(4)}
                 {suitability.altitudeMsnm !== null
                   ? ` · ${suitability.altitudeMsnm.toLocaleString('es-CO')} msnm (${suitability.altitudeSourceLabel})`
@@ -138,12 +136,12 @@ export function HydrologyClimateModal({
               type="button"
               disabled={climateLoading}
               onClick={onRefreshClimate}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+              className="ui-btn-touch inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)] disabled:opacity-50"
             >
               {climateLoading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 size={14} strokeWidth={1.65} className="animate-spin" />
               ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw size={14} strokeWidth={1.65} />
               )}
               <span>Actualizar clima</span>
             </button>
@@ -151,9 +149,9 @@ export function HydrologyClimateModal({
               type="button"
               onClick={onClose}
               aria-label="Cerrar panel de Hidrología y Clima"
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-5 w-5" />
+              <X size={16} strokeWidth={1.65} />
             </button>
           </div>
         </div>
@@ -163,7 +161,7 @@ export function HydrologyClimateModal({
           {/* ============================================================== */}
           {/* SECCIÓN 1 — DIAGNÓSTICO HIDROLÓGICO                             */}
           {/* ============================================================== */}
-          <section className="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/35 p-4">
+          <section className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Droplets className="h-4 w-4 text-sky-700" />
@@ -384,7 +382,7 @@ export function HydrologyClimateModal({
           {/* ============================================================== */}
           {/* SECCIÓN 2 — SEMÁFORO AGRONÓMICO DEL CULTIVO                     */}
           {/* ============================================================== */}
-          <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+          <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Award className="h-4 w-4 text-emerald-700" />
@@ -533,7 +531,7 @@ export function HydrologyClimateModal({
           {/* ============================================================== */}
           {/* SECCIÓN 3 — CLIMOGRAMA ANUAL (SVG) + VENTANA DE TRASPLANTE 7D  */}
           {/* ============================================================== */}
-          <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+          <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CloudRain className="h-4 w-4 text-sky-700" />

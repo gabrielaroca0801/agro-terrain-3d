@@ -10,8 +10,8 @@ interface ClimateHeaderPillProps {
 }
 
 /**
- * Pastilla resumen en la barra superior (junto al Radar):
- * Ej.: ● Clima · 2.256m · 16.4°C · 1.850mm · Granadilla Óptimo
+ * Control compacto de Hidrología y Clima en la barra superior.
+ * Estética neutra 90/8/2 con indicador de estado de 6px y tipografía .font-data.
  */
 export function ClimateHeaderPill({
   climate,
@@ -24,36 +24,23 @@ export function ClimateHeaderPill({
   const hist = climate?.historical ?? null;
   const isOfflineOnly = climate?.status === 'offline' && !hist;
 
-  const dotClass =
-    isOfflineOnly
-      ? 'bg-slate-400'
-      : active.level === 'optimal'
-        ? 'bg-emerald-500'
-        : active.level === 'manageable'
-          ? 'bg-amber-500'
-          : 'bg-red-500';
+  const dotColor = isOfflineOnly
+    ? 'var(--text-muted)'
+    : active.level === 'optimal'
+      ? 'var(--accent-primary)'
+      : active.level === 'manageable'
+        ? 'var(--accent-earth)'
+        : 'var(--accent-danger)';
 
-  const pillToneClass =
-    isOfflineOnly
-      ? 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
-      : active.level === 'optimal'
-        ? 'border-emerald-200 bg-emerald-50/90 text-emerald-950 hover:bg-emerald-100'
-        : active.level === 'manageable'
-          ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
-          : 'border-red-300 bg-red-50 text-red-950 hover:bg-red-100';
-
-  const buildLabel = (): string => {
-    if (climateLoading && !climate) {
-      return 'Clima · Consultando...';
-    }
+  const fullTitle = (() => {
+    if (climateLoading && !climate) return 'Clima · Consultando...';
     if (isOfflineOnly) {
       const altPart =
         suitability.altitudeMsnm !== null
-          ? ` · ${suitability.altitudeMsnm.toLocaleString('es-CO')}m`
+          ? ` · ${suitability.altitudeMsnm.toLocaleString('es-CO')} m`
           : '';
       return `Clima${altPart} · Sin conexión`;
     }
-
     const parts: string[] = ['Clima'];
     if (suitability.altitudeMsnm !== null) {
       parts.push(`${suitability.altitudeMsnm.toLocaleString('es-CO')}m`);
@@ -62,32 +49,50 @@ export function ClimateHeaderPill({
       parts.push(`${hist.annualAvgTempC.toFixed(1)}°C`);
       parts.push(`${hist.annualPrecipMm.toLocaleString('es-CO')}mm`);
     }
-    parts.push(`${active.shortName} ${active.levelLabel}`);
+    parts.push(`${active.shortName} (${active.levelLabel})`);
     return parts.join(' · ');
-  };
+  })();
+
+  const compactMetric = (() => {
+    if (climateLoading && !climate) return '...';
+    if (isOfflineOnly) return 'Offline';
+    if (hist && suitability.altitudeMsnm !== null) {
+      return `${suitability.altitudeMsnm}m · ${hist.annualAvgTempC.toFixed(0)}°C`;
+    }
+    if (suitability.altitudeMsnm !== null) return `${suitability.altitudeMsnm}m`;
+    return active.levelLabel;
+  })();
 
   return (
     <button
       type="button"
       onClick={onClick}
-      title="Abrir panel de Hidrología, Curvas de Nivel, Clima Histórico y Aptitud Agronómica"
-      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${pillToneClass}`}
+      title={`${fullTitle} — Abrir Hidrología y Clima`}
+      className="ui-btn-touch inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
     >
       {climateLoading && !climate ? (
-        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+        <Loader2 size={14} strokeWidth={1.65} className="shrink-0 animate-spin text-[var(--text-secondary)]" />
       ) : isOfflineOnly ? (
-        <WifiOff className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        <WifiOff size={14} strokeWidth={1.65} className="shrink-0 text-[var(--text-muted)]" />
       ) : (
-        <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+        <span
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: dotColor }}
+        />
       )}
-      <CloudSun className="h-3.5 w-3.5 shrink-0 opacity-80" />
-      <span className="font-mono-tabular max-w-[280px] truncate sm:max-w-[370px]">
-        {buildLabel()}
+      <CloudSun size={15} strokeWidth={1.65} className="shrink-0 text-[var(--text-secondary)]" />
+      <span className="hidden xl:inline">Clima</span>
+      <span className="font-data hidden text-[11px] text-[var(--text-secondary)] 2xl:inline">
+        {compactMetric}
       </span>
       {atRiskPlantsCount > 0 && (
         <span
           title={`${atRiskPlantsCount} plantas en zona de encharcamiento o cauce`}
-          className="rounded-full bg-red-600 px-1.5 py-0.2 font-mono-tabular text-[9.5px] font-extrabold text-white"
+          className="font-data rounded px-1 py-0.2 text-[10px] font-semibold"
+          style={{
+            backgroundColor: 'var(--accent-danger-tint)',
+            color: 'var(--accent-danger)',
+          }}
         >
           {atRiskPlantsCount}
         </span>

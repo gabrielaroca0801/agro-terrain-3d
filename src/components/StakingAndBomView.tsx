@@ -230,25 +230,25 @@ export function StakingAndBomView({
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-[#f4f6f4] print:h-auto print:overflow-visible print:bg-white">
+    <div className="h-full w-full overflow-y-auto bg-[var(--bg-app)] print:h-auto print:overflow-visible print:bg-white">
       <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6 print:max-w-none print:space-y-4 print:p-0">
         {/* Encabezado y barra de acciones de exportación/impresión */}
-        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:flex-row sm:items-center print:border-0 print:p-0 print:shadow-none">
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:flex-row sm:items-center print:border-0 print:p-0">
           <div>
             <div className="flex items-center gap-2">
-              <ClipboardList className="h-5 w-5 text-emerald-700 print:hidden" />
-              <h2 className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
+              <ClipboardList size={18} strokeWidth={1.65} className="text-[var(--accent-primary)] print:hidden" />
+              <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
                 {t('stakingTitle')}
               </h2>
             </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {SOTARA_PLOT_METADATA.name} · Línea base P1 (Foto 2) → P2 (Foto 1):{' '}
-              <strong className="font-mono-tabular text-slate-800">
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              {SOTARA_PLOT_METADATA.name} · Línea base P1 → P2:{' '}
+              <strong className="font-data text-[var(--text-primary)]">
                 {staking.baselineLengthM.toFixed(2)} m
               </strong>{' '}
-              (Az {frame.baselineAzimuthDeg.toFixed(1)}°{' '}
+              (<span className="font-data">Az {frame.baselineAzimuthDeg.toFixed(1)}°</span>{' '}
               {formatCardinalFromAzimuth(frame.baselineAzimuthDeg)}) · Área:{' '}
-              <strong className="font-mono-tabular text-slate-800">
+              <strong className="font-data text-[var(--text-primary)]">
                 {metrics.areaM2.toFixed(2)} m²
               </strong>
             </p>
@@ -258,18 +258,18 @@ export function StakingAndBomView({
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100"
+              className="ui-btn-touch inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <FileSpreadsheet size={14} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
               <span>{t('exportCsv')}</span>
             </button>
 
             <button
               type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-slate-800"
+              className="ui-btn-touch inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-primary-hover)]"
             >
-              <Printer className="h-3.5 w-3.5" />
+              <Printer size={14} strokeWidth={1.65} />
               <span>{t('printPdf')}</span>
             </button>
 
@@ -277,29 +277,29 @@ export function StakingAndBomView({
               type="button"
               onClick={handleDownloadSvgPlan}
               title="Descargar plano vectorial limpio en formato SVG"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              className="ui-btn-touch inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download size={14} strokeWidth={1.65} />
               <span>{t('svgPlan')}</span>
             </button>
 
-            <div className="hidden h-5 w-px bg-slate-200 sm:block" />
+            <div className="hidden h-5 w-px bg-[var(--border-hairline)] sm:block" />
 
             <button
               type="button"
               onClick={onSaveConfigJson}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              className="ui-btn-touch inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
             >
-              <FileJson className="h-3.5 w-3.5 text-amber-700" />
+              <FileJson size={14} strokeWidth={1.65} className="text-[var(--accent-earth)]" />
               <span>{t('saveJson')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              className="ui-btn-touch inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
             >
-              <Upload className="h-3.5 w-3.5 text-teal-700" />
+              <Upload size={14} strokeWidth={1.65} className="text-[var(--accent-water)]" />
               <span>{t('loadJson')}</span>
             </button>
 
@@ -333,7 +333,7 @@ export function StakingAndBomView({
         )}
 
         {/* 1. Cuadro de Lista de Materiales (BOM) */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs print:break-inside-avoid print:rounded-none print:border-slate-300 print:p-3 print:shadow-none">
+        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-2xs print:break-inside-avoid print:rounded-none print:border-slate-300 print:p-3 print:shadow-none">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Package className="h-4 w-4 text-amber-800 print:hidden" />
@@ -346,102 +346,103 @@ export function StakingAndBomView({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 print:grid-cols-3">
+          <div className="ui-kpi-band grid-cols-1 divide-y divide-[var(--border-hairline)] sm:grid-cols-2 lg:grid-cols-3 lg:divide-x print:grid-cols-3">
             {/* Postes gruesos */}
-            <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3">
-              <p className="text-[11px] font-semibold text-amber-950">
-                Postes Gruesos (Esquinas + Cabeceras)
+            <div className="p-3.5">
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                Postes gruesos (Esquinas + Cabeceras)
               </p>
-              <p className="font-mono-tabular mt-1 text-2xl font-extrabold text-amber-950">
-                {bom.heavyPostsCount} <span className="text-xs font-semibold">und.</span>
+              <p className="font-data mt-1 text-xl font-semibold text-[var(--text-primary)]">
+                {bom.heavyPostsCount} <span className="text-xs font-normal text-[var(--text-secondary)]">und.</span>
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-600">
-                {bom.cornerPostsCount} esquineros + {bom.headerPostsCount} cabeceras · Ø 15–16 cm ×{' '}
+              <p className="font-data mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                {bom.cornerPostsCount} esq. + {bom.headerPostsCount} cab. · Ø 15–16 cm ×{' '}
                 {bom.postTotalLengthM.toFixed(2)} m
               </p>
               {engineering.hasOverheadStructure && (
-                <p className="font-mono-tabular mt-1 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                  Optimizador FFD: {engineering.cuttingStock.heavyPolesCount} varas de{' '}
+                <p className="font-data mt-1.5 inline-block rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-earth)]">
+                  FFD: {engineering.cuttingStock.heavyPolesCount} varas ×{' '}
                   {engineering.cuttingStock.stockLengthM.toFixed(1)} m
                 </p>
               )}
             </div>
 
             {/* Postes medianos */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-              <p className="text-[11px] font-semibold text-slate-800">
-                Postes Medianos (Internos + Perim.)
+            <div className="p-3.5">
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                Postes medianos (Internos + Perim.)
               </p>
-              <p className="font-mono-tabular mt-1 text-2xl font-extrabold text-slate-900">
-                {bom.mediumPostsCount} <span className="text-xs font-semibold">und.</span>
+              <p className="font-data mt-1 text-xl font-semibold text-[var(--text-primary)]">
+                {bom.mediumPostsCount} <span className="text-xs font-normal text-[var(--text-secondary)]">und.</span>
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-600">
-                {bom.interiorPostsCount} internos + {bom.perimeterPostsCount} perimetrales · Ø 11–13
-                cm × {bom.postTotalLengthM.toFixed(2)} m
+              <p className="font-data mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                {bom.interiorPostsCount} int. + {bom.perimeterPostsCount} perim. · Ø 11–13 cm ×{' '}
+                {bom.postTotalLengthM.toFixed(2)} m
               </p>
               {engineering.hasOverheadStructure && (
-                <p className="font-mono-tabular mt-1 rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700 ring-1 ring-slate-200/80">
-                  Optimizador FFD: {engineering.cuttingStock.mediumPolesCount} varas de{' '}
+                <p className="font-data mt-1.5 inline-block rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                  FFD: {engineering.cuttingStock.mediumPolesCount} varas ×{' '}
                   {engineering.cuttingStock.stockLengthM.toFixed(1)} m
                 </p>
               )}
             </div>
 
             {/* Alambre calibre 12 (+10%) */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-              <p className="text-[11px] font-semibold text-slate-800">
-                Alambre Calibre 12 (+10% amarres/tensores)
+            <div className="p-3.5">
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                Alambre calibre 12 (+10% amarres)
               </p>
-              <p className="font-mono-tabular mt-1 text-2xl font-extrabold text-slate-900">
+              <p className="font-data mt-1 text-xl font-semibold text-[var(--text-primary)]">
                 {Math.ceil(bom.wire12WithWasteM)}{' '}
-                <span className="text-xs font-semibold">m</span>
+                <span className="text-xs font-normal text-[var(--text-secondary)]">m</span>
               </p>
-              <p className="font-mono-tabular mt-0.5 text-[11px] text-slate-600">
+              <p className="font-data mt-0.5 text-[11px] text-[var(--text-secondary)]">
                 Neto {bom.wire12NetM.toFixed(0)} m + 10% · ~{bom.wire12ApproxKg.toFixed(1)} kg
               </p>
             </div>
 
             {/* Alambre calibre 14/16 (+10%) */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-              <p className="text-[11px] font-semibold text-slate-800">
-                Alambre Calibre 14/16 Techo 60 cm (+10%)
+            <div className="border-t border-[var(--border-hairline)] p-3.5">
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                Alambre calibre 14/16 techo 60 cm (+10%)
               </p>
-              <p className="font-mono-tabular mt-1 text-2xl font-extrabold text-slate-900">
+              <p className="font-data mt-1 text-xl font-semibold text-[var(--text-primary)]">
                 {Math.ceil(bom.wire1416WithWasteM)}{' '}
-                <span className="text-xs font-semibold">m</span>
+                <span className="text-xs font-normal text-[var(--text-secondary)]">m</span>
               </p>
-              <p className="font-mono-tabular mt-0.5 text-[11px] text-slate-600">
+              <p className="font-data mt-0.5 text-[11px] text-[var(--text-secondary)]">
                 Neto {bom.wire1416NetM.toFixed(0)} m + 10% · ~{bom.wire1416ApproxKg.toFixed(1)} kg
               </p>
             </div>
 
             {/* Anclajes / muertos y grapas */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-              <p className="text-[11px] font-semibold text-slate-800">
-                Anclajes (Muertos) y Grapas 1.5&quot;
+            <div className="border-t border-[var(--border-hairline)] p-3.5">
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                Anclajes (Muertos) y grapas 1.5&quot;
               </p>
-              <p className="font-mono-tabular mt-1 text-2xl font-extrabold text-slate-900">
+              <p className="font-data mt-1 text-xl font-semibold text-[var(--text-primary)]">
                 {bom.anchorsCount}{' '}
-                <span className="text-xs font-semibold">anclajes</span> · {bom.staplesCount}{' '}
-                <span className="text-xs font-semibold">grapas</span>
+                <span className="text-xs font-normal text-[var(--text-secondary)]">anclajes</span> ·{' '}
+                {bom.staplesCount}{' '}
+                <span className="text-xs font-normal text-[var(--text-secondary)]">grapas</span>
               </p>
-              <p className="font-mono-tabular mt-0.5 text-[11px] text-slate-600">
-                Grapas aprox. {bom.staplesApproxKg.toFixed(1)} kg (incluye 15% repuesto)
+              <p className="font-data mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                Grapas aprox. {bom.staplesApproxKg.toFixed(1)} kg (+15% repuesto)
               </p>
             </div>
 
             {/* Piola agrícola para guiar plántulas */}
-            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
-              <p className="text-[11px] font-semibold text-emerald-950">
-                Piola / Fibra Guía ({bom.activePlantsCount} plántulas)
+            <div className="border-t border-[var(--border-hairline)] p-3.5">
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                Piola / fibra guía ({bom.activePlantsCount} plántulas)
               </p>
-              <p className="font-mono-tabular mt-1 text-2xl font-extrabold text-emerald-900">
+              <p className="font-data mt-1 text-xl font-semibold text-[var(--text-primary)]">
                 {Math.ceil(bom.twineWithWasteM)}{' '}
-                <span className="text-xs font-semibold">m</span>
+                <span className="text-xs font-normal text-[var(--text-secondary)]">m</span>
               </p>
-              <p className="font-mono-tabular mt-0.5 text-[11px] text-slate-600">
+              <p className="font-data mt-0.5 text-[11px] text-[var(--text-secondary)]">
                 Neto {bom.twineNetM.toFixed(0)} m ({(bom.twineNetM / Math.max(1, bom.activePlantsCount)).toFixed(2)}{' '}
-                m/planta) + 10% nudos
+                m/planta) + 10%
               </p>
             </div>
           </div>
@@ -501,7 +502,7 @@ export function StakingAndBomView({
         </section>
 
         {/* 1B. Estimador Económico de Montaje (COP / USD) */}
-        <section className="rounded-2xl border border-emerald-200/90 bg-white p-4 shadow-2xs print:break-inside-avoid print:rounded-none print:border-slate-300 print:p-3 print:shadow-none">
+        <section className="rounded-lg border border-emerald-200/90 bg-white p-4 shadow-2xs print:break-inside-avoid print:rounded-none print:border-slate-300 print:p-3 print:shadow-none">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <DollarSign className="h-4 w-4 text-emerald-700 print:hidden" />
@@ -725,7 +726,7 @@ export function StakingAndBomView({
         </section>
 
         {/* 2. Plano Imprimible Limpio (Vectorial con numeración y cotas) */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs print:break-inside-avoid print:rounded-none print:border-0 print:p-0 print:shadow-none">
+        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-2xs print:break-inside-avoid print:rounded-none print:border-0 print:p-0 print:shadow-none">
           <div className="mb-3 flex items-center justify-between print:hidden">
             <div>
               <h3 className="text-xs font-extrabold tracking-wider text-slate-700 uppercase">
@@ -757,7 +758,7 @@ export function StakingAndBomView({
         </section>
 
         {/* 3. Tabla Exacta de Replanteo con Triangulación P1 / P2 */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs print:break-before-page print:rounded-none print:border-0 print:p-0 print:shadow-none">
+        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-2xs print:break-before-page print:rounded-none print:border-0 print:p-0 print:shadow-none">
           <div className="mb-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
               <h3 className="text-xs font-extrabold tracking-wider text-slate-700 uppercase">
@@ -866,17 +867,40 @@ export function StakingAndBomView({
                       <td className="px-2 py-2 text-center">
                         <span
                           title="Clic para alternar Pendiente → Trazado → Listo (sincronizado con Cámara AR)"
-                          className={`inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[10px] font-bold print:hidden ${
+                          className="inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-[10px] font-medium print:hidden"
+                          style={
                             isDone
-                              ? 'bg-emerald-600 text-white'
+                              ? {
+                                  borderColor: 'var(--accent-primary)',
+                                  backgroundColor: 'var(--accent-primary-tint)',
+                                  color: 'var(--accent-primary)',
+                                }
                               : isMarked
-                                ? 'bg-amber-200 text-amber-950'
-                                : 'bg-slate-100 text-slate-500'
-                          }`}
+                                ? {
+                                    borderColor: 'var(--accent-earth)',
+                                    backgroundColor: 'var(--accent-earth-tint)',
+                                    color: 'var(--accent-earth)',
+                                  }
+                                : {
+                                    borderColor: 'var(--border-hairline)',
+                                    backgroundColor: 'var(--bg-subtle)',
+                                    color: 'var(--text-secondary)',
+                                  }
+                          }
                         >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{
+                              backgroundColor: isDone
+                                ? 'var(--accent-primary)'
+                                : isMarked
+                                  ? 'var(--accent-earth)'
+                                  : 'var(--text-muted)',
+                            }}
+                          />
                           {FIELD_STATUS_META[status].shortLabel}
                         </span>
-                        <span className="hidden font-mono text-xs print:inline">☐</span>
+                        <span className="hidden h-3 w-3 border border-black print:inline-block" />
                       </td>
 
                       <td className="px-2.5 py-2">

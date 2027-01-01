@@ -1831,33 +1831,27 @@ export function PlotCanvas2D({
 
       {/* HUD superior izquierdo: Resumen en vivo + Alerta de solapamiento de copas */}
       <div className="pointer-events-none absolute top-3 right-28 left-3 flex flex-col items-start gap-2">
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/90 bg-white/94 px-3 py-2 shadow-xs backdrop-blur-xs">
+        <div className="ui-floating flex flex-wrap items-center gap-3 rounded-lg px-3 py-1.5">
           <div>
-            <p className="text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-              Área Lote
-            </p>
-            <p className="font-mono-tabular text-sm font-bold text-emerald-900">
+            <p className="text-[10px] font-medium text-[var(--text-muted)]">Área lote</p>
+            <p className="font-data text-[13px] font-semibold text-[var(--text-primary)]">
               {metrics.areaM2.toFixed(1)} m²
             </p>
           </div>
-          <div className="h-6 w-px bg-slate-200" />
+          <div className="h-6 w-px bg-[var(--border-hairline)]" />
           <div>
-            <p className="text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-              Plantas Activas
-            </p>
-            <p className="font-mono-tabular text-sm font-bold text-slate-900">
+            <p className="text-[10px] font-medium text-[var(--text-muted)]">Plantas activas</p>
+            <p className="font-data text-[13px] font-semibold text-[var(--text-primary)]">
               {plantingLayout.stats.activeCount}{' '}
-              <span className="text-[10.5px] font-medium text-slate-500">
+              <span className="text-[10.5px] font-normal text-[var(--text-secondary)]">
                 ({plantingLayout.stats.totalRows} surcos)
               </span>
             </p>
           </div>
-          <div className="h-6 w-px bg-slate-200" />
+          <div className="h-6 w-px bg-[var(--border-hairline)]" />
           <div>
-            <p className="text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-              Retiro Borde
-            </p>
-            <p className="font-mono-tabular text-sm font-bold text-teal-800">
+            <p className="text-[10px] font-medium text-[var(--text-muted)]">Retiro borde</p>
+            <p className="font-data text-[13px] font-semibold text-[var(--text-primary)]">
               {plantingLayout.resolved.borderMarginM.toFixed(1)} m
             </p>
           </div>
@@ -1865,52 +1859,82 @@ export function PlotCanvas2D({
 
         {showPlants && plantingLayout.stats.hasOverlapAlert && (
           <div
-            className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-xs backdrop-blur-xs ${
-              plantingLayout.stats.dangerPairCount > 0
-                ? 'border-red-300 bg-red-50/95 text-red-900'
-                : 'border-amber-300 bg-amber-50/95 text-amber-950'
-            }`}
+            className="ui-floating flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium"
+            style={{
+              borderColor:
+                plantingLayout.stats.dangerPairCount > 0
+                  ? 'var(--accent-danger)'
+                  : 'var(--accent-earth)',
+              color:
+                plantingLayout.stats.dangerPairCount > 0
+                  ? 'var(--accent-danger)'
+                  : 'var(--accent-earth)',
+            }}
           >
-            <AlertTriangle
-              className={`h-4 w-4 shrink-0 ${
-                plantingLayout.stats.dangerPairCount > 0 ? 'text-red-600' : 'text-amber-600'
-              }`}
-            />
+            <AlertTriangle size={14} strokeWidth={1.65} className="shrink-0" />
             <span>
-              Riesgo sombra/hongos: {plantingLayout.overlaps.length}{' '}
+              Riesgo sombra/hongos:{' '}
+              <span className="font-data font-semibold">{plantingLayout.overlaps.length}</span>{' '}
               {plantingLayout.overlaps.length === 1 ? 'par' : 'pares'} &lt; 2.3 m (requiere poda
               estricta)
             </span>
           </div>
         )}
         {metrics.isSelfIntersecting && (
-          <div className="flex items-center gap-2 rounded-xl border border-red-400 bg-red-600/95 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
+          <div
+            className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-semibold text-white"
+            style={{
+              backgroundColor: 'var(--accent-danger)',
+              borderColor: 'var(--accent-danger)',
+            }}
+          >
+            <AlertTriangle size={14} strokeWidth={1.65} className="shrink-0" />
             <span>
-              ¡Cruce de bordes detectado (turf.kinks)! Arrastra los vértices o reordénalos en Definir
+              Cruce de bordes detectado (turf.kinks). Arrastra los vértices o reordénalos en Definir
               Terreno.
             </span>
           </div>
         )}
 
         {showStructure && structure.stats.hasCriticalAlerts && (
-          <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50/95 px-3 py-1.5 text-xs font-semibold text-red-900 shadow-xs backdrop-blur-xs">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+          <div
+            className="ui-floating flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium"
+            style={{
+              borderColor: 'var(--accent-danger)',
+              color: 'var(--accent-danger)',
+            }}
+          >
+            <AlertTriangle size={14} strokeWidth={1.65} className="shrink-0" />
             <span>
-              Estructura crítica: {structure.stats.criticalSpanCount} tramos ·{' '}
-              {structure.stats.criticalPostCount} postes en rojo (agregar poste intermedio)
+              Estructura crítica:{' '}
+              <span className="font-data font-semibold">{structure.stats.criticalSpanCount}</span>{' '}
+              tramos ·{' '}
+              <span className="font-data font-semibold">{structure.stats.criticalPostCount}</span>{' '}
+              postes (agregar poste intermedio)
             </span>
           </div>
         )}
         {isPlacingTank && (
-          <div className="flex items-center gap-2 rounded-xl border border-blue-400 bg-blue-600/95 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
+          <div
+            className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium text-white"
+            style={{
+              backgroundColor: 'var(--accent-water)',
+              borderColor: 'var(--accent-water)',
+            }}
+          >
             <span>
               Haz clic sobre el plano 2D para ubicar el Tanque / Toma de agua (recalcula presión y tuberías al instante)
             </span>
           </div>
         )}
         {placingObstacleKind && (
-          <div className="flex items-center gap-2 rounded-xl border border-emerald-400 bg-emerald-600/95 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
+          <div
+            className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium text-white"
+            style={{
+              backgroundColor: 'var(--accent-primary)',
+              borderColor: 'var(--accent-primary)',
+            }}
+          >
             <span>
               Haz clic sobre el plano 2D para ubicar{' '}
               {placingObstacleKind === 'tree'
@@ -1925,7 +1949,7 @@ export function PlotCanvas2D({
 
       {/* Brújula de Norte Real y dirección de pendiente (esquina superior derecha) */}
       <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-center gap-2">
-        <div className="flex flex-col items-center rounded-xl border border-slate-200/90 bg-white/92 px-3 py-2.5 shadow-sm backdrop-blur-xs">
+        <div className="ui-floating flex flex-col items-center rounded-lg px-2.5 py-2">
           <div className="relative flex h-16 w-16 items-center justify-center">
             <svg viewBox="-40 -40 80 80" className="h-16 w-16">
               <circle cx="0" cy="0" r="34" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1.2" />
@@ -1971,15 +1995,15 @@ export function PlotCanvas2D({
         </div>
 
         {effectiveSlope.slopeDeg > 0.5 && (
-          <div className="flex flex-col items-center rounded-xl border border-sky-200 bg-sky-50/95 px-2.5 py-1.5 shadow-xs backdrop-blur-xs">
+          <div className="ui-floating flex flex-col items-center rounded-lg px-2.5 py-1.5">
             <svg viewBox="-22 -22 44 44" className="h-8 w-8">
-              <circle cx="0" cy="0" r="18" fill="#ffffff" stroke="#7dd3fc" strokeWidth="1.2" />
+              <circle cx="0" cy="0" r="18" fill="var(--bg-surface)" stroke="var(--accent-water)" strokeWidth="1.2" />
               <g transform={`rotate(${downhillRotationDeg.toFixed(2)})`}>
-                <line x1="0" y1="10" x2="0" y2="-10" stroke="#0284c7" strokeWidth="2.4" />
-                <polygon points="0,-14 5,-6 -5,-6" fill="#0284c7" />
+                <line x1="0" y1="10" x2="0" y2="-10" stroke="var(--accent-water)" strokeWidth="2.2" />
+                <polygon points="0,-14 5,-6 -5,-6" fill="var(--accent-water)" />
               </g>
             </svg>
-            <span className="font-mono-tabular text-[9.5px] font-bold text-sky-900">
+            <span className="font-data text-[9.5px] font-semibold text-[var(--accent-water)]">
               {effectiveSlope.isDemActive ? 'DEM' : 'Agua'} {effectiveSlope.slopeDeg.toFixed(0)}°{' '}
               {formatCardinalFromAzimuth(effectiveSlope.fallAzimuthDeg)}
             </span>
@@ -1989,7 +2013,7 @@ export function PlotCanvas2D({
 
       {/* Barra flotante de acción rápida para planta seleccionada */}
       {showPlants && selectedPlant && (
-        <div className="absolute bottom-14 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-200 bg-white/96 px-3 py-2 text-xs shadow-md backdrop-blur-xs">
+        <div className="ui-floating absolute bottom-14 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-lg px-3 py-1.5 text-xs">
           <span
             className={`rounded-md px-2 py-0.5 font-mono-tabular text-xs font-bold text-white ${
               !selectedPlant.active
@@ -2050,7 +2074,7 @@ export function PlotCanvas2D({
 
       {/* Barra inferior: Escala gráfica + Zoom sin solapamiento en vista dividida */}
       <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex items-end justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-slate-200/90 bg-white/92 px-2.5 py-1.5 shadow-xs backdrop-blur-xs">
+        <div className="ui-floating flex min-w-0 items-center gap-2.5 rounded-md px-2.5 py-1.5">
           <div className="flex shrink-0 flex-col gap-1">
             <div className="flex items-center justify-between text-[10px] font-medium text-slate-500">
               <span className="font-mono-tabular">0</span>
@@ -2082,7 +2106,7 @@ export function PlotCanvas2D({
         </div>
 
         {/* Controles de Zoom y Ajuste de vista */}
-        <div className="pointer-events-auto flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur-xs">
+        <div className="ui-floating pointer-events-auto flex shrink-0 items-center gap-1 rounded-md p-1">
           <button
             type="button"
             onClick={() =>

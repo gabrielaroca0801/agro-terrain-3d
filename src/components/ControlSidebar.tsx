@@ -5,10 +5,11 @@ import {
   Crosshair,
   MapPin,
   Mountain,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pentagon,
   Ruler,
   SlidersHorizontal,
-  Sparkles,
   Sprout,
   Triangle,
 } from 'lucide-react';
@@ -201,6 +202,7 @@ export function ControlSidebar({
   });
   const [triError, setTriError] = useState<string | null>(null);
   const [showTriangulation, setShowTriangulation] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(false);
 
   useEffect(() => {
     setEdgeDrafts(metrics.edges.map((e) => e.length.toFixed(2)));
@@ -232,67 +234,104 @@ export function ControlSidebar({
     }
   };
 
-  return (
-    <aside className="flex h-full w-full flex-col border-r border-slate-200 bg-white lg:w-[375px] xl:w-[400px]">
-      {/* Pestañas superiores: Realismo / Estructura / Siembra / Terreno */}
-      <div className="border-b border-slate-200 bg-slate-50/80 p-2">
-        <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-200/70 p-1">
-          <button
-            type="button"
-            onClick={() => onChangeTab('realism')}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
-              activeTab === 'realism'
-                ? 'bg-white text-emerald-950 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Mountain className="h-3.5 w-3.5 text-emerald-700" />
-            <span>{t('tabRealism')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onChangeTab('structure')}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
-              activeTab === 'structure'
-                ? 'bg-white text-amber-950 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Construction className="h-3.5 w-3.5 text-amber-800" />
-            <span>{t('tabPosts')} ({structure.stats.totalPosts})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onChangeTab('layout')}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
-              activeTab === 'layout'
-                ? 'bg-white text-emerald-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Sprout className="h-3.5 w-3.5 text-emerald-700" />
-            <span>{t('tabPlanting')} ({plantingLayout.stats.activeCount})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onChangeTab('terrain')}
-            className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10.5px] font-bold transition ${
-              activeTab === 'terrain'
-                ? 'bg-white text-teal-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <MapPin className="h-3.5 w-3.5 text-teal-700" />
-            <span>{t('tabPlot')} ({metrics.areaM2.toFixed(0)}m²)</span>
-          </button>
+  if (isCollapsed) {
+    return (
+      <aside className="hidden h-full w-11 shrink-0 flex-col items-center border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] py-2 lg:flex">
+        <button
+          type="button"
+          onClick={() => setIsCollapsed(false)}
+          title="Expandir inspector lateral"
+          aria-label="Expandir inspector lateral"
+          className="mb-3 inline-flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+        >
+          <PanelLeftOpen size={15} strokeWidth={1.65} />
+        </button>
+        <div className="flex flex-col gap-1.5">
+          {(
+            [
+              { id: 'realism', label: t('tabRealism'), icon: Mountain },
+              { id: 'structure', label: t('tabPosts'), icon: Construction },
+              { id: 'layout', label: t('tabPlanting'), icon: Sprout },
+              { id: 'terrain', label: t('tabPlot'), icon: MapPin },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                title={label}
+                onClick={() => {
+                  onChangeTab(id);
+                  setIsCollapsed(false);
+                }}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-md border transition ${
+                  active
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-tint)] text-[var(--accent-primary)]'
+                    : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon size={15} strokeWidth={1.65} />
+              </button>
+            );
+          })}
         </div>
+      </aside>
+    );
+  }
+
+  return (
+    <aside className="flex h-full w-full shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] lg:w-[310px]">
+      {/* Encabezado del inspector: pestañas segmentadas + botón colapsar */}
+      <div className="flex items-center gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-2">
+        <div className="grid flex-1 grid-cols-4 gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5">
+          {(
+            [
+              { id: 'realism', label: t('tabRealism'), icon: Mountain, count: null },
+              { id: 'structure', label: t('tabPosts'), icon: Construction, count: structure.stats.totalPosts },
+              { id: 'layout', label: t('tabPlanting'), icon: Sprout, count: plantingLayout.stats.activeCount },
+              { id: 'terrain', label: t('tabPlot'), icon: MapPin, count: `${metrics.areaM2.toFixed(0)}m²` },
+            ] as const
+          ).map(({ id, label, icon: Icon, count }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onChangeTab(id)}
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-[4px] px-1 py-1 text-[10.5px] transition ${
+                  active
+                    ? 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-float)]'
+                    : 'border border-transparent font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon
+                  size={14}
+                  strokeWidth={1.65}
+                  className={active ? 'text-[var(--accent-primary)]' : 'opacity-75'}
+                />
+                <span className="truncate">{label}</span>
+                {count !== null && (
+                  <span className="font-data text-[9.5px] text-[var(--text-muted)]">{count}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setIsCollapsed(true)}
+          title="Colapsar inspector lateral"
+          aria-label="Colapsar inspector lateral"
+          className="hidden h-8 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] lg:inline-flex"
+        >
+          <PanelLeftClose size={15} strokeWidth={1.65} />
+        </button>
       </div>
 
       {/* Contenido scrollable de la pestaña activa */}
-      <div className="flex-1 overflow-y-auto p-3.5">
+      <div className="flex-1 overflow-y-auto px-3 py-3">
         {activeTab === 'realism' ? (
           <RealismPanel
             slopeConfig={slopeConfig}
@@ -355,24 +394,25 @@ export function ControlSidebar({
             onResetAllOverrides={onResetAllPlantOverrides}
           />
         ) : (
-          <div className="space-y-4">
+          <div className="divide-y divide-[var(--border-hairline)]">
             {/* Accesos rápidos a Definir Terreno Universal (N vértices) y Ejemplo Sotará */}
-            <div className="flex gap-1.5">
+            <div className="flex gap-1.5 pb-3">
               <button
                 type="button"
                 onClick={onOpenDefineTerrain}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-teal-800"
+                className="ui-btn-touch flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-primary-hover)]"
               >
-                <Pentagon className="h-3.5 w-3.5" />
-                <span>{t('defineTerrain')} ({vertices.length} pts)</span>
+                <Pentagon size={14} strokeWidth={1.65} />
+                <span>{t('defineTerrain')}</span>
+                <span className="font-data text-[11px] opacity-85">({vertices.length})</span>
               </button>
               {!isSotaraExample && (
                 <button
                   type="button"
                   onClick={onLoadSotaraExample}
-                  className="inline-flex items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                  className="ui-btn-touch inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <MapPin size={14} strokeWidth={1.65} className="text-[var(--accent-primary)]" />
                   <span>Sotará</span>
                 </button>
               )}
@@ -380,11 +420,14 @@ export function ControlSidebar({
 
             {/* Alerta de geometría si el polígono se cruza (turf.kinks) */}
             {metrics.isSelfIntersecting && (
-              <div className="flex items-start gap-2.5 rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-900">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <div
+                className="flex items-start gap-2 py-3 text-xs"
+                style={{ color: 'var(--accent-danger)' }}
+              >
+                <AlertTriangle size={15} strokeWidth={1.65} className="mt-0.5 shrink-0" />
                 <div>
-                  <p className="font-bold">Cruce de bordes detectado (turf.kinks)</p>
-                  <p className="mt-0.5 text-red-800">
+                  <p className="font-semibold">Cruce de bordes detectado (turf.kinks)</p>
+                  <p className="mt-0.5 text-[11.5px] opacity-90">
                     Arrastra los vértices o reordénalos en &quot;Definir Terreno&quot; para eliminar el
                     cruce.
                   </p>
@@ -392,64 +435,60 @@ export function ControlSidebar({
               </div>
             )}
 
-            {/* 1. Resumen geométrico en tiempo real */}
-            <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-              <div className="mb-2.5 flex items-center justify-between">
-                <h2 className="text-xs font-bold tracking-wider text-slate-500 uppercase">
-                  Métricas del Lote
-                </h2>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                    metrics.isSelfIntersecting
-                      ? 'bg-red-100 text-red-700'
-                      : metrics.isConvex
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
+            {/* 1. Resumen geométrico en tiempo real (banda KPI limpia sin cajas anidadas) */}
+            <section className="py-3">
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="ui-section-title">Métricas del lote</h2>
+                <span className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{
+                      backgroundColor: metrics.isSelfIntersecting
+                        ? 'var(--accent-danger)'
+                        : metrics.isConvex
+                          ? 'var(--accent-primary)'
+                          : 'var(--accent-earth)',
+                    }}
+                  />
                   {metrics.isSelfIntersecting
                     ? 'Auto-intersección'
                     : metrics.isConvex
-                      ? 'Polígono convexo'
-                      : 'Polígono cóncavo'}
+                      ? 'Convexo'
+                      : 'Cóncavo'}
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-lg border border-emerald-200/80 bg-white p-2.5">
-                  <p className="text-[11px] font-medium text-slate-500">Área Total</p>
-                  <p className="font-mono-tabular mt-0.5 text-xl font-bold text-emerald-900">
-                    {metrics.areaM2.toFixed(2)} <span className="text-xs font-semibold">m²</span>
+              <div className="ui-kpi-band grid-cols-2 divide-x divide-[var(--border-hairline)]">
+                <div className="p-2.5">
+                  <p className="text-[11px] text-[var(--text-muted)]">Área total</p>
+                  <p className="font-data mt-0.5 text-[18px] font-semibold leading-tight text-[var(--text-primary)]">
+                    {metrics.areaM2.toFixed(2)} <span className="text-[11px] font-normal text-[var(--text-secondary)]">m²</span>
                   </p>
-                  <p className="font-mono-tabular text-[10px] text-slate-500">
-                    {metrics.areaHa.toFixed(4)} ha ·{' '}
-                    <span className={areaDeltaM2 >= 0 ? 'text-emerald-700' : 'text-amber-700'}>
-                      {areaDeltaM2 >= 0 ? '+' : ''}
-                      {areaDeltaM2.toFixed(1)} m² vs GPS
-                    </span>
+                  <p className="font-data mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                    {metrics.areaHa.toFixed(4)} ha ({areaDeltaM2 >= 0 ? '+' : ''}{areaDeltaM2.toFixed(1)} m²)
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-slate-200 bg-white p-2.5">
-                  <p className="text-[11px] font-medium text-slate-500">Perímetro</p>
-                  <p className="font-mono-tabular mt-0.5 text-xl font-bold text-slate-900">
-                    {metrics.perimeterM.toFixed(2)} <span className="text-xs font-semibold">m</span>
+                <div className="p-2.5">
+                  <p className="text-[11px] text-[var(--text-muted)]">Perímetro</p>
+                  <p className="font-data mt-0.5 text-[18px] font-semibold leading-tight text-[var(--text-primary)]">
+                    {metrics.perimeterM.toFixed(2)} <span className="text-[11px] font-normal text-[var(--text-secondary)]">m</span>
                   </p>
-                  <p className="font-mono-tabular text-[10px] text-slate-500">
+                  <p className="font-data mt-0.5 text-[10px] text-[var(--text-secondary)]">
                     Σ Ángulos: {metrics.angleSumDeg.toFixed(1)}°
                   </p>
                 </div>
               </div>
 
               {metrics.diagonals.length === 2 && (
-                <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px]">
+                <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px]">
                   {metrics.diagonals.map((d) => (
                     <div
                       key={d.id}
-                      className="flex items-center justify-between rounded-md bg-white px-2.5 py-1.5 ring-1 ring-slate-200/80"
+                      className="flex items-center justify-between rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-1"
                     >
-                      <span className="text-slate-500">Diag. {d.id}</span>
-                      <span className="font-mono-tabular font-semibold text-slate-800">
+                      <span className="text-[var(--text-secondary)]">Diag. {d.id}</span>
+                      <span className="font-data font-medium text-[var(--text-primary)]">
                         {d.length.toFixed(2)} m
                       </span>
                     </div>
@@ -460,20 +499,13 @@ export function ControlSidebar({
 
             {/* 2. Control específico de desplazamiento para P4 (solo en el lote piloto Sotará) */}
             {isSotaraExample && vertices.length === 4 && (
-              <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="h-4 w-4 text-amber-700" />
-                  <div>
-                    <h2 className="text-xs font-bold text-amber-950">
-                      Ajuste P4 (Suroeste · Foto 3)
-                    </h2>
-                    <p className="text-[11px] text-amber-800/85">
-                      Desplazamiento hacia el Sur / afuera (+Y)
-                    </p>
-                  </div>
+              <section className="py-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <SlidersHorizontal size={14} strokeWidth={1.65} className="text-[var(--accent-earth)]" />
+                  <h2 className="ui-section-title">Ajuste P4 (Sur / +Y)</h2>
                 </div>
-                <span className="font-mono-tabular rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-bold text-white shadow-2xs">
+                <span className="font-data rounded border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
                   {p4SouthOffsetM >= 0
                     ? `+${p4SouthOffsetM.toFixed(2)}`
                     : p4SouthOffsetM.toFixed(2)}{' '}
@@ -481,7 +513,7 @@ export function ControlSidebar({
                 </span>
               </div>
 
-              <div className="mt-3">
+              <div className="mt-2.5">
                 <input
                   type="range"
                   aria-label="Desplazamiento de P4 hacia el Sur / afuera"
@@ -490,41 +522,30 @@ export function ControlSidebar({
                   step={0.05}
                   value={p4SouthOffsetM}
                   onChange={(e) => onChangeP4SouthOffset(Number(e.target.value))}
-                  style={{
-                    background: `linear-gradient(to right, #f59e0b 0%, #f59e0b ${
-                      ((p4SouthOffsetM - SOTARA_PLOT_METADATA.p4OffsetMinM) /
-                        (SOTARA_PLOT_METADATA.p4OffsetMaxM - SOTARA_PLOT_METADATA.p4OffsetMinM)) *
-                      100
-                    }%, #fde68a ${
-                      ((p4SouthOffsetM - SOTARA_PLOT_METADATA.p4OffsetMinM) /
-                        (SOTARA_PLOT_METADATA.p4OffsetMaxM - SOTARA_PLOT_METADATA.p4OffsetMinM)) *
-                      100
-                    }%, #fde68a 100%)`,
-                  }}
-                  className="agro-slider w-full"
+                  className="w-full"
                 />
-                <div className="font-mono-tabular mt-1.5 flex items-center justify-between text-[10px] font-medium text-amber-900/75">
-                  <span>-3.0 m</span>
-                  <span>0.0 m (GPS)</span>
-                  <span>+2.0 m</span>
-                  <span>+4.0 m</span>
+                <div className="font-data mt-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                  <span>-3.0m</span>
+                  <span>0.0m GPS</span>
+                  <span>+2.0m</span>
+                  <span>+4.0m</span>
                 </div>
               </div>
 
-              <div className="mt-2.5 flex items-center gap-1.5">
+              <div className="mt-2 flex items-center gap-1">
                 {[
-                  { label: 'GPS puro (0m)', val: 0 },
-                  { label: 'Inicial (+2.0m)', val: 2.0 },
-                  { label: 'Máx (+4.0m)', val: 4.0 },
+                  { label: 'GPS (0m)', val: 0 },
+                  { label: '+2.0m', val: 2.0 },
+                  { label: '+4.0m', val: 4.0 },
                 ].map((preset) => (
                   <button
                     key={preset.val}
                     type="button"
                     onClick={() => onChangeP4SouthOffset(preset.val)}
-                    className={`flex-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                    className={`font-data flex-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                       Math.abs(p4SouthOffsetM - preset.val) < 0.01
-                        ? 'border-amber-500 bg-amber-600 text-white'
-                        : 'border-amber-200 bg-white text-amber-900 hover:bg-amber-100/70'
+                        ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-tint)] font-semibold text-[var(--accent-primary)]'
+                        : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                     }`}
                   >
                     {preset.label}

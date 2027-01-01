@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Droplets, MapPin } from 'lucide-react';
+import { CircleDot, Construction, Droplets, Grid, MapPin, Sprout } from 'lucide-react';
 import {
   ApiKeysModal,
   ArFieldView,
@@ -2367,7 +2367,7 @@ export function App() {
   return (
     <div
       className={`flex h-screen flex-col overflow-hidden print:h-auto print:overflow-visible print:bg-white ${
-        viewMode === 'ar' ? 'bg-transparent' : 'bg-[#f4f6f4]'
+        viewMode === 'ar' ? 'bg-transparent' : 'bg-[var(--bg-app)] text-[var(--text-primary)]'
       }`}
     >
       <HeaderBar
@@ -2382,6 +2382,11 @@ export function App() {
         onOpenPlotManager={() => setIsPlotManagerOpen(true)}
         onOpenApiKeys={() => setIsApiKeysOpen(true)}
         onOpenDefineTerrain={() => setIsDefineTerrainOpen(true)}
+        onOpenFinance={() => {
+          setGrowthFinanceTab('finance');
+          setIsGrowthFinanceOpen(true);
+        }}
+        isFinanceOpen={isGrowthFinanceOpen}
         radarSlot={
           <CoverageRadarWidget
             report={radarReport}
@@ -2559,31 +2564,145 @@ export function App() {
                     : ''
                 }`}
               >
-                {/* Barra superior del panel 2D: alternar Plano CAD (1m) vs Mapa Satelital + Capas Agua/Relieve */}
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5">
-                  <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px] font-bold">
-                    <button
-                      type="button"
-                      onClick={() => setMode2D('cad')}
-                      className={`rounded-md px-2.5 py-1 transition ${
-                        mode2D === 'cad'
-                          ? 'bg-emerald-700 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {t('cadPlan')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMode2D('satellite')}
-                      className={`rounded-md px-2.5 py-1 transition ${
-                        mode2D === 'satellite'
-                          ? 'bg-sky-700 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {t('satelliteMap')}
-                    </button>
+                {/* Barra GIS superior del panel 2D: CAD/Satélite + Capas de Mapa + Agua y Riego */}
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5">
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5 text-[11px] font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setMode2D('cad')}
+                        className={`rounded-[4px] px-2.5 py-0.5 transition ${
+                          mode2D === 'cad'
+                            ? 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-float)]'
+                            : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {t('cadPlan')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMode2D('satellite')}
+                        className={`rounded-[4px] px-2.5 py-0.5 transition ${
+                          mode2D === 'satellite'
+                            ? 'border border-[var(--border-hairline)] bg-[var(--bg-surface)] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-float)]'
+                            : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {t('satelliteMap')}
+                      </button>
+                    </div>
+
+                    {/* Toggles de capas CAD/GIS agrupados en la barra del lienzo */}
+                    <div className="hidden items-center gap-1 border-l border-[var(--border-hairline)] pl-2 md:flex">
+                      <button
+                        type="button"
+                        onClick={() => setShowStructure((v) => !v)}
+                        title="Postes, tensores y cables"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition"
+                        style={
+                          showStructure
+                            ? {
+                                borderColor: 'var(--accent-earth)',
+                                backgroundColor: 'var(--accent-earth-tint)',
+                                color: 'var(--accent-earth)',
+                              }
+                            : {
+                                borderColor: 'var(--border-hairline)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        <Construction size={13} strokeWidth={1.65} />
+                        <span className="hidden 2xl:inline">Estructura</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowPlants((v) => !v)}
+                        title="Plantas numeradas"
+                        className="inline-flex h-7 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition"
+                        style={
+                          showPlants
+                            ? {
+                                borderColor: 'var(--accent-primary)',
+                                backgroundColor: 'var(--accent-primary-tint)',
+                                color: 'var(--accent-primary)',
+                              }
+                            : {
+                                borderColor: 'var(--border-hairline)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        <Sprout size={13} strokeWidth={1.65} />
+                        <span className="hidden 2xl:inline">Plantas</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!showPlants}
+                        onClick={() => setShowCanopies((v) => !v)}
+                        title="Radios de copa adulta"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border transition disabled:opacity-40"
+                        style={
+                          showPlants && showCanopies
+                            ? {
+                                borderColor: 'var(--accent-primary)',
+                                backgroundColor: 'var(--accent-primary-tint)',
+                                color: 'var(--accent-primary)',
+                              }
+                            : {
+                                borderColor: 'var(--border-hairline)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        <CircleDot size={13} strokeWidth={1.65} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowGrid((v) => !v)}
+                        title="Cuadrícula de 1 metro"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border transition"
+                        style={
+                          showGrid
+                            ? {
+                                borderColor: 'var(--border-strong)',
+                                backgroundColor: 'var(--bg-subtle)',
+                                color: 'var(--text-primary)',
+                              }
+                            : {
+                                borderColor: 'var(--border-hairline)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        <Grid size={13} strokeWidth={1.65} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowGpsReference((v) => !v)}
+                        title="Referencia GPS original"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border transition"
+                        style={
+                          showGpsReference
+                            ? {
+                                borderColor: 'var(--accent-earth)',
+                                backgroundColor: 'var(--accent-earth-tint)',
+                                color: 'var(--accent-earth)',
+                              }
+                            : {
+                                borderColor: 'var(--border-hairline)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        <span className="h-2.5 w-2.5 rounded-full border border-dashed border-current" />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -2600,33 +2719,51 @@ export function App() {
                       type="button"
                       onClick={() => setShowIrrigationNetwork((v) => !v)}
                       title="Mostrar/ocultar Red de Riego por Goteo en 2D y 3D"
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-bold transition ${
+                      className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+                      style={
                         showIrrigationNetwork
-                          ? 'border-blue-600 bg-blue-600 text-white shadow-2xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-blue-50'
-                      }`}
+                          ? {
+                              borderColor: 'var(--accent-water)',
+                              backgroundColor: 'var(--accent-water-tint)',
+                              color: 'var(--accent-water)',
+                            }
+                          : {
+                              borderColor: 'var(--border-hairline)',
+                              backgroundColor: 'var(--bg-surface)',
+                              color: 'var(--text-secondary)',
+                            }
+                      }
                     >
-                      <Droplets className="h-3 w-3" />
-                      <span>Red Riego</span>
+                      <Droplets size={13} strokeWidth={1.65} />
+                      <span>Riego</span>
                     </button>
                     {showIrrigationNetwork && (
                       <button
                         type="button"
                         onClick={() => setIsPlacingTank((v) => !v)}
                         title="Haz clic en el mapa para mover la ubicación del tanque / toma de agua"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-bold transition ${
+                        className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition"
+                        style={
                           isPlacingTank
-                            ? 'border-slate-900 bg-slate-900 text-white'
-                            : 'border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100'
-                        }`}
+                            ? {
+                                borderColor: 'var(--text-primary)',
+                                backgroundColor: 'var(--text-primary)',
+                                color: 'var(--bg-surface)',
+                              }
+                            : {
+                                borderColor: 'var(--accent-water)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--accent-water)',
+                              }
+                        }
                       >
-                        <MapPin className="h-3 w-3" />
+                        <MapPin size={13} strokeWidth={1.65} />
                         <span>{isPlacingTank ? 'Cancelar' : 'Ubicar tanque'}</span>
                       </button>
                     )}
                   </div>
 
-                  <span className="font-mono-tabular hidden text-[11px] font-semibold text-slate-500 2xl:inline">
+                  <span className="font-data hidden text-[11px] text-[var(--text-secondary)] 2xl:inline">
                     {metrics.areaM2.toFixed(1)} m² · {plantingLayout.stats.activeCount} pl. ·{' '}
                     {structure.stats.totalPosts} postes
                   </span>

@@ -118,19 +118,17 @@ export function ApiKeysModal({ isOpen, onClose, onKeysChanged }: ApiKeysModalPro
   };
 
   return (
-    <div className="fixed inset-0 z-[1300] flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs">
-      <div className="flex w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-[1300] flex items-center justify-center bg-black/45 p-3">
+      <div className="ui-modal flex w-full max-w-lg flex-col overflow-hidden rounded-lg">
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-amber-300">
-              <KeyRound className="h-4 w-4" />
-            </div>
+            <KeyRound size={17} strokeWidth={1.65} className="text-[var(--accent-earth)]" />
             <div>
-              <h2 className="text-sm font-extrabold text-slate-900 sm:text-base">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                 API Keys Topográficas ($0 · BYOK)
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[var(--text-secondary)]">
                 Conecta tu propia clave gratuita de MapTiler u OpenTopography.
               </p>
             </div>
@@ -139,9 +137,9 @@ export function ApiKeysModal({ isOpen, onClose, onKeysChanged }: ApiKeysModalPro
             type="button"
             onClick={onClose}
             aria-label="Cerrar configuración de API Keys"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+            className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
-            <X className="h-5 w-5" />
+            <X size={16} strokeWidth={1.65} />
           </button>
         </div>
 

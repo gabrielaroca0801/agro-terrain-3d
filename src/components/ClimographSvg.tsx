@@ -6,9 +6,8 @@ interface ClimographSvgProps {
 }
 
 /**
- * Climograma anual ligero en SVG puro (sin librerías externas de gráficas):
- * - Barras azules: precipitación mensual (mm) en eje Y izquierdo.
- * - Bandas y líneas: Tmáx (naranja/rojo) y Tmín (azul/teal) mensual (°C) en eje Y derecho.
+ * Climograma anual en SVG puro usando exclusivamente tokens CSS del tema activo
+ * y tipografía .font-data en ejes y tooltips.
  */
 export function ClimographSvg({ monthly }: ClimographSvgProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -53,7 +52,7 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
 
   return (
     <div className="space-y-2">
-      <div className="relative w-full overflow-x-auto rounded-xl border border-slate-200 bg-white p-2">
+      <div className="relative w-full overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-2">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="h-auto w-full min-w-[460px] select-none"
@@ -72,7 +71,7 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
                   y1={y}
                   x2={width - padR}
                   y2={y}
-                  stroke="#e2e8f0"
+                  stroke="var(--border-hairline)"
                   strokeWidth={idx === 0 ? 1.2 : 0.8}
                   strokeDasharray={idx === 0 ? undefined : '3 3'}
                 />
@@ -80,7 +79,8 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
                   x={padL - 6}
                   y={y + 3.5}
                   textAnchor="end"
-                  className="font-mono-tabular fill-sky-700 text-[9.5px] font-semibold"
+                  className="font-data text-[9.5px] font-medium"
+                  fill="var(--accent-water)"
                 >
                   {rVal}
                 </text>
@@ -88,7 +88,8 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
                   x={width - padR + 6}
                   y={y + 3.5}
                   textAnchor="start"
-                  className="font-mono-tabular fill-orange-700 text-[9.5px] font-semibold"
+                  className="font-data text-[9.5px] font-medium"
+                  fill="var(--accent-earth)"
                 >
                   {tVal}°
                 </text>
@@ -101,7 +102,8 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
             x={padL - 6}
             y={12}
             textAnchor="end"
-            className="fill-sky-800 text-[9px] font-extrabold uppercase"
+            className="font-data text-[9px] font-semibold uppercase"
+            fill="var(--accent-water)"
           >
             mm
           </text>
@@ -109,7 +111,8 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
             x={width - padR + 6}
             y={12}
             textAnchor="start"
-            className="fill-orange-800 text-[9px] font-extrabold uppercase"
+            className="font-data text-[9px] font-semibold uppercase"
+            fill="var(--accent-earth)"
           >
             °C
           </text>
@@ -127,24 +130,24 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
                 y={y}
                 width={barW}
                 height={h}
-                rx={3}
-                fill={isHov ? '#0284c7' : '#38bdf8'}
-                fillOpacity={isHov ? 0.78 : 0.48}
-                stroke="#0284c7"
-                strokeOpacity={0.65}
+                rx={2}
+                fill="var(--accent-water)"
+                fillOpacity={isHov ? 0.72 : 0.36}
+                stroke="var(--accent-water)"
+                strokeOpacity={0.75}
                 strokeWidth={0.8}
               />
             );
           })}
 
           {/* Banda sombreada entre Tmín y Tmáx */}
-          <polygon points={bandPolygon} fill="#fb923c" fillOpacity={0.14} />
+          <polygon points={bandPolygon} fill="var(--accent-earth)" fillOpacity={0.11} />
 
           {/* Línea Tmáx */}
           <polyline
             fill="none"
-            stroke="#ea580c"
-            strokeWidth={2.2}
+            stroke="var(--accent-earth)"
+            strokeWidth={2}
             strokeLinejoin="round"
             strokeLinecap="round"
             points={tmaxPts.join(' ')}
@@ -153,8 +156,8 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
           {/* Línea Tmín */}
           <polyline
             fill="none"
-            stroke="#0f766e"
-            strokeWidth={2.0}
+            stroke="var(--accent-primary)"
+            strokeWidth={1.8}
             strokeDasharray="4 2.5"
             strokeLinejoin="round"
             strokeLinecap="round"
@@ -179,37 +182,35 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
                     y={padT}
                     width={stepX}
                     height={plotH}
-                    fill="#0f172a"
+                    fill="var(--text-primary)"
                     fillOpacity={0.04}
                   />
                 )}
                 <circle
                   cx={cx}
                   cy={yMax}
-                  r={isHov ? 4.4 : 3.0}
-                  fill="#ea580c"
-                  stroke="#ffffff"
-                  strokeWidth={1.3}
+                  r={isHov ? 4.2 : 2.8}
+                  fill="var(--accent-earth)"
+                  stroke="var(--bg-surface)"
+                  strokeWidth={1.2}
                 />
                 <circle
                   cx={cx}
                   cy={yMin}
-                  r={isHov ? 4.2 : 2.8}
-                  fill="#0f766e"
-                  stroke="#ffffff"
-                  strokeWidth={1.3}
+                  r={isHov ? 4.0 : 2.6}
+                  fill="var(--accent-primary)"
+                  stroke="var(--bg-surface)"
+                  strokeWidth={1.2}
                 />
                 <text
                   x={cx}
                   y={height - 10}
                   textAnchor="middle"
-                  className={`text-[10px] font-bold ${
-                    isHov ? 'fill-slate-900' : 'fill-slate-500'
-                  }`}
+                  className="font-data text-[9.5px] font-medium"
+                  fill={isHov ? 'var(--text-primary)' : 'var(--text-secondary)'}
                 >
                   {m.monthLabel}
                 </text>
-                {/* Hitbox invisible de toda la columna */}
                 <rect
                   x={padL + stepX * i}
                   y={padT}
@@ -224,34 +225,51 @@ export function ClimographSvg({ monthly }: ClimographSvgProps) {
       </div>
 
       {/* Leyenda + lectura del mes bajo cursor */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-[11px]">
-        <div className="flex flex-wrap items-center gap-3 font-semibold text-slate-600">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-3 font-medium text-[var(--text-secondary)]">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-sky-400/75 ring-1 ring-sky-600" />
+            <span
+              className="h-2.5 w-2.5 rounded-[2px]"
+              style={{ backgroundColor: 'var(--accent-water)', opacity: 0.65 }}
+            />
             Lluvia (mm)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3.5 rounded bg-orange-600" />
+            <span
+              className="h-0.5 w-3.5"
+              style={{ backgroundColor: 'var(--accent-earth)' }}
+            />
             Tmáx (°C)
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3.5 border-b-2 border-dashed border-teal-700" />
+            <span
+              className="h-0.5 w-3.5 border-b-2 border-dashed"
+              style={{ borderColor: 'var(--accent-primary)' }}
+            />
             Tmín (°C)
           </span>
         </div>
 
         {hovered ? (
-          <div className="font-mono-tabular flex flex-wrap items-center gap-2 font-bold text-slate-800">
-            <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-white">
+          <div className="font-data flex flex-wrap items-center gap-2 font-semibold text-[var(--text-primary)]">
+            <span className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px]">
               {hovered.monthLabel}
             </span>
-            <span className="text-sky-800">{hovered.totalPrecipMm.toFixed(0)} mm</span>
-            <span className="text-orange-700">Máx {hovered.avgTempMaxC.toFixed(1)}°</span>
-            <span className="text-teal-800">Mín {hovered.avgTempMinC.toFixed(1)}°</span>
-            <span className="text-slate-500">Rad {hovered.avgRadiationMjM2.toFixed(1)} MJ/m²</span>
+            <span style={{ color: 'var(--accent-water)' }}>
+              {hovered.totalPrecipMm.toFixed(0)} mm
+            </span>
+            <span style={{ color: 'var(--accent-earth)' }}>
+              Máx {hovered.avgTempMaxC.toFixed(1)}°
+            </span>
+            <span style={{ color: 'var(--accent-primary)' }}>
+              Mín {hovered.avgTempMinC.toFixed(1)}°
+            </span>
+            <span className="text-[var(--text-secondary)]">
+              Rad {hovered.avgRadiationMjM2.toFixed(1)} MJ/m²
+            </span>
           </div>
         ) : (
-          <span className="text-[10.5px] text-slate-400">
+          <span className="text-[10.5px] text-[var(--text-muted)]">
             Pasa el cursor por un mes para ver el detalle
           </span>
         )}
