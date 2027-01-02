@@ -56,7 +56,7 @@ export function getTrackingBackendStatusLabel(backend: ArTrackingBackend): strin
     case 'webxr':
       return 'Tracking 6DoF (WebXR ARCore · Hit-Test)';
     case 'sensors-gps':
-      return 'Tracking 3DoF (Giroscopio) · 6DoF ARCore disponible en actualización nativa';
+      return 'Caminata por Pasos (PDR · Podómetro + Brújula)';
     case 'simulator':
       return 'Simulador AR 1ª Persona (6DoF Virtual)';
   }

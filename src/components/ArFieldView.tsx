@@ -28,20 +28,22 @@ import {
   Plus,
   RefreshCw,
   Ruler,
-  ShieldAlert,
   Smartphone,
   Sun,
   Terminal,
   Undo2,
   Unlock,
   Video,
+  X,
 } from 'lucide-react';
 import {
   ArStakingEngine,
   GpsDriftFilter,
+  PdrTracker,
   buildPolygonFromCapturedCorners,
   checkNativeArCoreAvailability,
   clampCameraHeightMeters,
+  clampStepLengthMeters,
   computeAnchorFromTwoPoints,
   computeCornerDeltaYFromPitch,
   computeGpsAutoAnchor,
@@ -52,9 +54,13 @@ import {
   getTrackingBackendStatusLabel,
   launchNativeArCoreSession,
   loadCameraHeightMeters,
+  loadStepLengthMeters,
+  localToArWorld,
   projectCornerFromBearingAndDistance,
   reanchorAtKnownTarget,
+  requestMotionSensorPermission,
   saveCameraHeightMeters,
+  saveStepLengthMeters,
   summarizeFieldProgress,
   toStatusLookup,
   type ArAnchorTransform,
@@ -161,7 +167,8 @@ export function ArFieldView({
   const [setupDrawerCollapsed, setSetupDrawerCollapsed] = useState(false);
 
   // Confirmación de doble toque para desbloquear Modo Caminar
-  const [unlockArmUntil, setUnlockArmUntil] = useState<number>(0);
+  const [unlockArmed, setUnlockArmed] = useState(false);
+  const unlockTimerRef = useRef<number | null>(null);
 
   // Diagnóstico técnico (solo visible en pantalla de inicio)
   const [diagSteps, setDiagSteps] = useState<string[]>(['Listo para iniciar']);
@@ -169,10 +176,20 @@ export function ArFieldView({
   const [isLogOpen, setIsLogOpen] = useState<boolean>(false);
   const [copiedDiag, setCopiedDiag] = useState<boolean>(false);
 
-  // Altura de cámara persistida (defecto 1.60 m)
+  // Altura de cámara (defecto 1.60 m) y largo de paso PDR (defecto 0.70 m) persistidos
   const [cameraHeightMeters, setCameraHeightMeters] = useState<number>(() =>
     loadCameraHeightMeters(),
   );
+  const [stepLengthMeters, setStepLengthMeters] = useState<number>(() =>
+    loadStepLengthMeters(),
+  );
+  const [pdrStepsCount, setPdrStepsCount] = useState<number>(0);
+  const [pdrDistanceM, setPdrDistanceM] = useState<number>(0);
+
+  // GPS congelado por defecto (gpsAutoFollow = false) para eliminar saltos de ±5 m
+  const [gpsAutoFollow, setGpsAutoFollow] = useState<boolean>(false);
+  // Selector rápido 1 toque para "Estoy aquí (Re-anclar)" en Modo Caminar
+  const [reanchorSheetOpen, setReanchorSheetOpen] = useState<boolean>(false);
 
   // Calibración rígida 2 pasos (WebXR / Simulador)
   const [step, setStep] = useState<CalibrationStep>('p1');
@@ -224,6 +241,9 @@ export function ArFieldView({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const engineRef = useRef<ArStakingEngine | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const pdrTrackerRef = useRef<PdrTracker>(
+    new PdrTracker({ stepLengthMeters: loadStepLengthMeters() }),
+  );
   const gpsDriftFilterRef = useRef(new GpsDriftFilter(1.5, 12, 0.45));
   const stopBgGpsRef = useRef<(() => void) | null>(null);
 
@@ -292,6 +312,10 @@ export function ArFieldView({
   // Limpieza estricta al desmontar
   useEffect(() => {
     return () => {
+      if (unlockTimerRef.current !== null) {
+        window.clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = null;
+      }
       if (stopBgGpsRef.current) {
         stopBgGpsRef.current();
         stopBgGpsRef.current = null;
@@ -492,9 +516,101 @@ export function ArFieldView({
     engineRef.current?.setCameraHeightMeters(saved);
   }, []);
 
-  // Actualización suave de posición por GPS en modo sensors-gps (solo si desplazamiento > 1.5 m y accuracy < 12 m)
+  // Sincronizar largo de paso PDR con el tracker + localStorage
+  const handleChangeStepLength = useCallback((nextLen: number) => {
+    const saved = saveStepLengthMeters(nextLen);
+    setStepLengthMeters(saved);
+    pdrTrackerRef.current.setStepLengthMeters(saved);
+  }, []);
+
+  // Opciones de re-anclaje / punto inicial: vértices (P1, P2...) + postes estructurales (P-01...)
+  const reanchorOptions = useMemo(() => {
+    const list: Array<{
+      id: string;
+      label: string;
+      kind: 'vertex' | 'post';
+      localX: number;
+      localZ: number;
+      terrainY: number;
+    }> = [];
+    for (const v of perimeter) {
+      list.push({
+        id: v.id,
+        label: `${v.id} · Esquina`,
+        kind: 'vertex',
+        localX: v.localX,
+        localZ: v.localZ,
+        terrainY: v.terrainY,
+      });
+    }
+    for (const t of targets) {
+      if (t.kind === 'post') {
+        list.push({
+          id: t.id,
+          label: `${t.id} · Poste`,
+          kind: 'post',
+          localX: t.localX,
+          localZ: t.localZ,
+          terrainY: t.terrainY,
+        });
+      }
+    }
+    return list;
+  }, [perimeter, targets]);
+
+  const getWorldPosForLocalPoint = useCallback(
+    (localX: number, localZ: number, terrainY: number): Vec3 => {
+      if (anchor) {
+        return localToArWorld(localX, localZ, 0, anchor, followTerrainElevation, terrainY);
+      }
+      return { x: localX, y: followTerrainElevation ? terrainY : 0, z: localZ };
+    },
+    [anchor, followTerrainElevation],
+  );
+
+  // Conectar proveedor de posición PDR a 60 FPS en modo `camera-sensors`
   useEffect(() => {
-    if (activeMode !== 'camera-sensors') {
+    if (activeMode !== 'camera-sensors' || !engineRef.current) return;
+    const engine = engineRef.current;
+    engine.setSensorPositionProvider((nowMs) => {
+      const st = pdrTrackerRef.current.getState(nowMs);
+      const localZ = mirrorSide ? -st.z : st.z;
+      const groundY = followTerrainElevation
+        ? getTerrainElevation({ x: st.x, y: localZ }, metrics.centroid, frame, slopeConfig) -
+          p1BaseTerrainY
+        : 0;
+      return { x: st.x, z: st.z, terrainY: groundY };
+    });
+    return () => {
+      engine.setSensorPositionProvider(null);
+    };
+  }, [
+    activeMode,
+    followTerrainElevation,
+    frame,
+    metrics.centroid,
+    mirrorSide,
+    p1BaseTerrainY,
+    slopeConfig,
+  ]);
+
+  // Activar podómetro PDR (`DeviceMotionEvent`) SOLO en Modo Caminar 🔒
+  useEffect(() => {
+    if (activeMode !== 'camera-sensors' || arUiMode !== 'walk') return;
+    const detach = pdrTrackerRef.current.attachWindowListener(
+      () => engineRef.current?.getCameraForwardHeadingRad() ?? 0,
+      (st) => {
+        setPdrStepsCount(st.stepsCount);
+        setPdrDistanceM(st.distanceWalkedMeters);
+        navigator.vibrate?.(12);
+      },
+    );
+    return detach;
+  }, [activeMode, arUiMode]);
+
+  // GPS en vivo: APAGADO por defecto (`gpsAutoFollow = false`) para congelar saltos de ±5 m
+  useEffect(() => {
+    if (activeMode !== 'camera-sensors' || !gpsAutoFollow) {
       if (stopBgGpsRef.current) {
         stopBgGpsRef.current();
         stopBgGpsRef.current = null;
@@ -510,14 +626,20 @@ export function ArFieldView({
         const local = gpsToLocal({ lat: pos.lat, lng: pos.lng }, frame);
         const res = gpsDriftFilterRef.current.considerSample(local.x, local.y, pos.accuracy);
         if (res.accepted && engineRef.current) {
+          const worldZ = mirrorSide ? -res.z : res.z;
+          pdrTrackerRef.current.resetToPoint(res.x, worldZ);
           const groundY =
             getTerrainElevation({ x: res.x, y: res.z }, metrics.centroid, frame, slopeConfig) -
             p1BaseTerrainY;
-          engineRef.current.setCameraSensorPosition(res.x, res.z, followTerrainElevation ? groundY : 0);
+          engineRef.current.setCameraSensorPosition(
+            res.x,
+            worldZ,
+            followTerrainElevation ? groundY : 0,
+          );
         }
       },
       () => {
-        // Sin señal continua: mantener última posición estable sin interrumpir
+        // Sin señal continua: mantener posición estable
       },
       { enableHighAccuracy: true, timeout: 10000 },
     ).then((stopper) => {
@@ -535,7 +657,16 @@ export function ArFieldView({
         stopBgGpsRef.current = null;
       }
     };
-  }, [activeMode, followTerrainElevation, frame, metrics.centroid, p1BaseTerrainY, slopeConfig]);
+  }, [
+    activeMode,
+    followTerrainElevation,
+    frame,
+    gpsAutoFollow,
+    metrics.centroid,
+    mirrorSide,
+    p1BaseTerrainY,
+    slopeConfig,
+  ]);
 
   const ensureEngine = useCallback((): ArStakingEngine | null => {
     if (!canvasHostRef.current) return null;
@@ -717,11 +848,11 @@ export function ArFieldView({
     }
   };
 
-  // MODO 2: Cámara Live + Sensores 3DoF
+  // MODO 2: Cámara Live + Motor PDR (Podómetro + Brújula)
   const handleLaunchCameraSensors = async () => {
     setDiagError(null);
     setCalError(null);
-    setDiagSteps(['Iniciando Cámara Live + Sensores 3DoF...']);
+    setDiagSteps(['Iniciando Cámara AR (Caminata por Pasos PDR)...']);
     if (engineRef.current || mediaStreamRef.current) {
       await stopAllHardware();
     }
@@ -734,8 +865,9 @@ export function ArFieldView({
         pushLogStep('Permiso DeviceOrientation (iOS)...');
         await DevOrient.requestPermission();
       }
+      await requestMotionSensorPermission();
     } catch (permErr) {
-      pushLogStep(`Aviso giroscopio iOS: ${formatErrorExact(permErr)}`);
+      pushLogStep(`Aviso sensores iOS: ${formatErrorExact(permErr)}`);
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -771,6 +903,13 @@ export function ArFieldView({
       false,
       plannedBaselineM,
     );
+    pdrTrackerRef.current.setStepLengthMeters(stepLengthMeters);
+    pdrTrackerRef.current.resetToPoint(0, 0, { resetCounters: true });
+    setPdrStepsCount(0);
+    setPdrDistanceM(0);
+    setGpsAutoFollow(false);
+    setReanchorSheetOpen(false);
+    setMirrorSide(false);
     setAnchor(sensorAnchor);
     setStep('active');
     setStandPointId('P1');
@@ -799,6 +938,7 @@ export function ArFieldView({
     }
 
     engine.setCameraHeightMeters(cameraHeightMeters);
+    engine.setCameraSensorHeadingOffset(0);
     pushCurrentSceneData(engine, sensorAnchor);
     engine.startCameraSensorsMode({ x: 0, y: cameraHeightMeters, z: 0 });
   };
@@ -935,10 +1075,13 @@ export function ArFieldView({
         p1BaseTerrainY;
 
       if (activeMode === 'camera-sensors') {
+        const worldZ = mirrorSide ? -result.localZ : result.localZ;
+        setGpsAutoFollow(false);
         gpsDriftFilterRef.current.setOrigin(result.localX, result.localZ);
+        pdrTrackerRef.current.resetToPoint(result.localX, worldZ);
         engineRef.current?.setCameraSensorPosition(
           result.localX,
-          result.localZ,
+          worldZ,
           followTerrainElevation ? groundY : 0,
         );
         setStandPointId('GPS');
@@ -955,7 +1098,7 @@ export function ArFieldView({
 
       navigator.vibrate?.(40);
       flashToast(
-        `Lote ubicado por GPS (±${result.accuracyM.toFixed(1)} m · dist. P1: ${result.distanceToP1M.toFixed(1)} m).`,
+        `GPS fijado y congelado (±${result.accuracyM.toFixed(1)} m · dist. P1: ${result.distanceToP1M.toFixed(1)} m).`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo obtener señal GPS.';
@@ -1010,11 +1153,12 @@ export function ArFieldView({
     }
   };
 
-  const handleFineRotate = (deltaDeg: number) => {
-    const next = Math.max(-180, Math.min(180, sensorHeadingDeg + deltaDeg));
-    setSensorHeadingDeg(next);
-    engineRef.current?.setCameraSensorHeadingOffset(next);
-    if (anchor && activeMode !== 'camera-sensors') {
+  const handleSetHeadingOffset = (nextDeg: number) => {
+    const clamped = Math.max(-180, Math.min(180, Math.round(nextDeg)));
+    const deltaDeg = clamped - sensorHeadingDeg;
+    setSensorHeadingDeg(clamped);
+    engineRef.current?.setCameraSensorHeadingOffset(clamped);
+    if (anchor && activeMode !== 'camera-sensors' && deltaDeg !== 0) {
       const rad = (deltaDeg * Math.PI) / 180;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
@@ -1031,9 +1175,17 @@ export function ArFieldView({
     }
   };
 
+  const handleFineRotate = (deltaDeg: number) => {
+    handleSetHeadingOffset(sensorHeadingDeg + deltaDeg);
+  };
+
   const handleFineNudge = (dx: number, dz: number) => {
     if (activeMode === 'camera-sensors') {
-      engineRef.current?.stepCameraSensorPosition(dx, dz);
+      const st = pdrTrackerRef.current.getState();
+      const nextX = st.targetX + dx;
+      const nextZ = st.targetZ + dz;
+      pdrTrackerRef.current.resetToPoint(nextX, nextZ);
+      engineRef.current?.setCameraSensorPosition(nextX, nextZ);
       return;
     }
     if (anchor) {
@@ -1044,19 +1196,48 @@ export function ArFieldView({
     }
   };
 
-  const handleSelectStandPoint = (id: string) => {
-    setStandPointId(id);
-    const v = vertices.find((pt) => pt.id === id);
-    if (v) {
-      const groundY =
-        getTerrainElevation(v.pos, metrics.centroid, frame, slopeConfig) - p1BaseTerrainY;
-      gpsDriftFilterRef.current.setOrigin(v.pos.x, v.pos.y);
+  const handleReanchorAtOption = (opt: {
+    id: string;
+    localX: number;
+    localZ: number;
+    terrainY: number;
+  }) => {
+    setStandPointId(opt.id);
+    const world = getWorldPosForLocalPoint(opt.localX, opt.localZ, opt.terrainY);
+    if (activeMode === 'camera-sensors') {
+      gpsDriftFilterRef.current.setOrigin(opt.localX, opt.localZ);
+      pdrTrackerRef.current.resetToPoint(world.x, world.z);
       engineRef.current?.setCameraSensorPosition(
-        v.pos.x,
-        v.pos.y,
-        followTerrainElevation ? groundY : 0,
+        world.x,
+        world.z,
+        followTerrainElevation ? opt.terrainY : 0,
       );
-      flashToast(`Ubicación fijada en ${v.id}.`);
+    } else if (anchor) {
+      const ret = engineRef.current?.getCurrentReticle();
+      const refWorld = ret?.valid
+        ? ret.pos
+        : {
+            x: telemetry.cameraPos.x,
+            y: telemetry.cameraPos.y - cameraHeightMeters,
+            z: telemetry.cameraPos.z,
+          };
+      const reanchored = reanchorAtKnownTarget(
+        { localX: opt.localX, localZ: opt.localZ, terrainY: opt.terrainY },
+        refWorld,
+        anchor,
+        followTerrainElevation,
+      );
+      setAnchor(reanchored);
+    }
+    setReanchorSheetOpen(false);
+    navigator.vibrate?.(30);
+    flashToast(`Re-anclado en ${opt.id} (error 0 cm).`);
+  };
+
+  const handleSelectStandPoint = (id: string) => {
+    const found = reanchorOptions.find((o) => o.id === id);
+    if (found) {
+      handleReanchorAtOption(found);
     }
   };
 
@@ -1225,9 +1406,9 @@ export function ArFieldView({
   };
 
   // =========================================================================
-  // TRANSICIÓN A MODO CAMINAR (CANDADO) Y ACCIONES DE PULGAR
+  // TRANSICIÓN A MODO CAMINAR (CANDADO PDR) Y 3 ACCIONES ERGONÓMICAS
   // =========================================================================
-  const handleLockAndWalk = () => {
+  const handleLockAndWalk = async () => {
     if (!anchor) {
       const fallbackAnchor = computeAnchorFromTwoPoints(
         { x: 0, y: 0, z: 0 },
@@ -1238,52 +1419,72 @@ export function ArFieldView({
       setAnchor(fallbackAnchor);
       setStep('active');
     }
+    if (activeMode === 'camera-sensors') {
+      await requestMotionSensorPermission();
+      pdrTrackerRef.current.setStepLengthMeters(stepLengthMeters);
+    }
     setFollowTerrainElevation(true);
-    setUnlockArmUntil(0);
+    setUnlockArmed(false);
+    setReanchorSheetOpen(false);
     setArUiMode('walk');
     navigator.vibrate?.(35);
-    flashToast('Diseño bloqueado. Modo Caminar activo.');
+    flashToast('Diseño bloqueado. Caminata por pasos (PDR) activa.');
   };
 
   const handleRequestUnlock = () => {
-    const now = Date.now();
-    if (now < unlockArmUntil) {
-      setUnlockArmUntil(0);
+    if (unlockArmed) {
+      if (unlockTimerRef.current !== null) {
+        window.clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = null;
+      }
+      setUnlockArmed(false);
+      setReanchorSheetOpen(false);
       setArUiMode('setup');
       navigator.vibrate?.(25);
     } else {
-      setUnlockArmUntil(now + 2200);
-      flashToast('Toca el candado nuevamente para volver a Modo Ajuste.');
+      setUnlockArmed(true);
+      if (unlockTimerRef.current !== null) {
+        window.clearTimeout(unlockTimerRef.current);
+      }
+      unlockTimerRef.current = window.setTimeout(() => {
+        setUnlockArmed(false);
+        unlockTimerRef.current = null;
+      }, 2500);
+      flashToast('Toca "Confirmar" para volver a Modo Ajuste.');
     }
   };
 
-  const handleLevelFloorHere = () => {
-    const nearest = telemetry.nearestGuide;
+  const handleManualStepForward = () => {
     if (activeMode === 'camera-sensors') {
-      const localGroundY =
-        nearest && followTerrainElevation ? nearest.target.terrainY : 0;
-      engineRef.current?.recenterFloorHeight(cameraHeightMeters, localGroundY);
-    } else if (anchor) {
-      const ret = engineRef.current?.getCurrentReticle();
-      if (nearest && ret?.valid) {
-        const reanchored = reanchorAtKnownTarget(
-          nearest.target,
-          ret.pos,
-          anchor,
-          followTerrainElevation,
-        );
-        setAnchor(reanchored);
-      } else {
-        const nextFloorY = telemetry.cameraPos.y - cameraHeightMeters;
-        setAnchor({
-          ...anchor,
-          origin: { ...anchor.origin, y: nextFloorY },
-        });
+      const headingRad = engineRef.current?.getCameraForwardHeadingRad() ?? 0;
+      const st = pdrTrackerRef.current.stepManual(stepLengthMeters, headingRad, performance.now());
+      setPdrStepsCount(st.stepsCount);
+      setPdrDistanceM(st.distanceWalkedMeters);
+      navigator.vibrate?.(15);
+    } else if (activeMode === 'simulator') {
+      engineRef.current?.simulatorStepForward(stepLengthMeters);
+      setPdrStepsCount((c) => c + 1);
+      setPdrDistanceM((d) => Number((d + stepLengthMeters).toFixed(2)));
+      navigator.vibrate?.(15);
+    }
+  };
+
+  const nearestReanchorOption = useMemo(() => {
+    if (reanchorOptions.length === 0) return null;
+    const camX = telemetry.cameraPos.x;
+    const camZ = telemetry.cameraPos.z;
+    let best = reanchorOptions[0];
+    let bestDist = Infinity;
+    for (const opt of reanchorOptions) {
+      const world = getWorldPosForLocalPoint(opt.localX, opt.localZ, opt.terrainY);
+      const d = Math.hypot(world.x - camX, world.z - camZ);
+      if (d < bestDist) {
+        bestDist = d;
+        best = opt;
       }
     }
-    navigator.vibrate?.(30);
-    flashToast(`Piso nivelado aquí (cámara ${cameraHeightMeters.toFixed(2)} m).`);
-  };
+    return { option: best, distM: bestDist };
+  }, [getWorldPosForLocalPoint, reanchorOptions, telemetry.cameraPos.x, telemetry.cameraPos.z]);
 
   const handleMarkNearestDone = () => {
     const target = telemetry.nearestGuide?.target;
@@ -1421,51 +1622,16 @@ export function ArFieldView({
               </div>
             )}
 
-            {caps.immersiveAr === 'no' && caps.nativeArCore === 'no' && (
-              <div className="flex items-start gap-2 rounded-md border border-[#3C423D] bg-[#222623] p-3 text-xs text-[#ECEEEB]">
-                <ShieldAlert size={16} strokeWidth={1.65} className="mt-0.5 shrink-0 text-[#C97643]" />
-                <div>
-                  <p className="font-semibold">
-                    Tracking 3DoF (Giroscopio) · 6DoF ARCore disponible en actualización nativa
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-[#9CA39B]">
-                    Usa <strong>Cámara Live + Sensores</strong> con clinómetro y GPS en cualquier Android/iPhone, o el <strong>Simulador AR</strong> en escritorio.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Modos de respaldo / PC / WebXR */}
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <button
-                type="button"
-                disabled={caps.immersiveAr === 'checking'}
-                onClick={() => void handleLaunchWebXr()}
-                className="flex min-h-[120px] flex-col justify-between gap-2 rounded-lg border p-4 text-left transition"
-                style={
-                  caps.immersiveAr === 'yes' && caps.nativeArCore !== 'yes'
-                    ? { borderColor: '#3B8C57', backgroundColor: '#1A2B20', color: '#ECEEEB' }
-                    : { borderColor: '#2C312D', backgroundColor: '#222623', color: '#ECEEEB' }
-                }
-              >
-                <div className="flex items-center justify-between">
-                  <Smartphone size={18} strokeWidth={1.65} className="text-[#8CD3A4]" />
-                  <span className="font-data rounded border border-[#2C312D] bg-[#181B19] px-1.5 py-0.5 text-[10px] text-[#9CA39B]">
-                    {caps.immersiveAr === 'yes' ? 'WebXR 6DoF' : 'ARCore Web'}
-                  </span>
-                </div>
-                <div>
-                  <p className="text-sm font-semibold">WebXR (Navegador)</p>
-                  <p className="mt-1 text-[11px] leading-snug text-[#9CA39B]">
-                    Hit-test y desplazamiento real desde Chrome Android cuando usas la app web.
-                  </p>
-                </div>
-              </button>
-
+            {/* Modos de Cámara AR: en dispositivos sin ARCore destaca directamente Caminata por Pasos (PDR) */}
+            <div
+              className={`grid grid-cols-1 gap-3 ${
+                caps.immersiveAr === 'yes' ? 'md:grid-cols-3' : 'md:grid-cols-2'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => void handleLaunchCameraSensors()}
-                className={`flex min-h-[120px] flex-col justify-between gap-2 rounded-lg border p-4 text-left transition ${
+                className={`flex min-h-[124px] flex-col justify-between gap-2 rounded-lg border p-4 text-left transition ${
                   caps.nativeArCore === 'yes'
                     ? 'border-[#2C312D] bg-[#222623] text-[#ECEEEB] hover:border-[#3C423D]'
                     : 'border-[#3B8C57] bg-[#1E5631] text-white hover:bg-[#164225]'
@@ -1474,21 +1640,48 @@ export function ArFieldView({
                 <div className="flex items-center justify-between">
                   <Video size={18} strokeWidth={1.65} />
                   <span className="font-data rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-semibold">
-                    {caps.nativeArCore === 'yes' ? 'Respaldo 3DoF' : 'Recomendado'}
+                    PDR · Pasos + Brújula
                   </span>
                 </div>
                 <div>
-                  <p className="text-sm font-semibold">Cámara Live + Sensores (3DoF + Clinómetro 1.60m)</p>
-                  <p className={`mt-1 text-[11px] leading-snug ${caps.nativeArCore === 'yes' ? 'text-[#9CA39B]' : 'text-white/85'}`}>
-                    Cámara trasera + clinómetro 1.60 m + GPS promediado y captura de N esquinas sin depender de ARCore.
+                  <p className="text-sm font-semibold">
+                    Iniciar Cámara AR (Caminata por Pasos)
+                  </p>
+                  <p
+                    className={`mt-1 text-[11px] leading-snug ${
+                      caps.nativeArCore === 'yes' ? 'text-[#9CA39B]' : 'text-white/85'
+                    }`}
+                  >
+                    Podómetro + brújula con cámara trasera y clinómetro {cameraHeightMeters.toFixed(2)} m: los postes se quedan fijos en el terreno al caminar sin depender de ARCore ni saltos de GPS.
                   </p>
                 </div>
               </button>
 
+              {caps.immersiveAr === 'yes' && (
+                <button
+                  type="button"
+                  onClick={() => void handleLaunchWebXr()}
+                  className="flex min-h-[124px] flex-col justify-between gap-2 rounded-lg border border-[#2C312D] bg-[#222623] p-4 text-left text-[#ECEEEB] transition hover:border-[#3C423D]"
+                >
+                  <div className="flex items-center justify-between">
+                    <Smartphone size={18} strokeWidth={1.65} className="text-[#8CD3A4]" />
+                    <span className="font-data rounded border border-[#2C312D] bg-[#181B19] px-1.5 py-0.5 text-[10px] text-[#9CA39B]">
+                      WebXR 6DoF
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold">WebXR (Navegador)</p>
+                    <p className="mt-1 text-[11px] leading-snug text-[#9CA39B]">
+                      Hit-test y desplazamiento 6DoF desde navegador compatible.
+                    </p>
+                  </div>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void handleLaunchSimulator()}
-                className="flex min-h-[120px] flex-col justify-between gap-2 rounded-lg border border-[#2C312D] bg-[#222623] p-4 text-left text-[#ECEEEB] transition hover:border-[#3C423D]"
+                className="flex min-h-[124px] flex-col justify-between gap-2 rounded-lg border border-[#2C312D] bg-[#222623] p-4 text-left text-[#ECEEEB] transition hover:border-[#3C423D]"
               >
                 <div className="flex items-center justify-between">
                   <Footprints size={18} strokeWidth={1.65} className="text-[#4A90C2]" />
@@ -1679,7 +1872,7 @@ export function ArFieldView({
                         }`}
                       >
                         <LocateFixed size={13} strokeWidth={1.65} />
-                        <span>Ajuste por GPS</span>
+                        <span>Ajuste PDR / GPS</span>
                       </button>
                       <button
                         type="button"
@@ -1713,174 +1906,281 @@ export function ArFieldView({
                     <div className="max-h-[38dvh] space-y-2.5 overflow-y-auto p-3 text-xs">
                       {setupTab === 'gps' ? (
                         <>
-                          {/* Lecturas GPS / Brújula / P1 */}
-                          <div className="grid grid-cols-3 divide-x divide-current/15 rounded-md border border-current/15 text-center font-data text-[11px]">
-                            <div className="px-2 py-1.5">
-                              <p className={`text-[9.5px] ${hudSubText}`}>Precisión GPS</p>
-                              <p className="font-semibold">
-                                {liveGpsAccuracyM !== null ? `±${liveGpsAccuracyM.toFixed(1)} m` : 'Sin lectura'}
-                              </p>
-                            </div>
-                            <div className="px-2 py-1.5">
-                              <p className={`text-[9.5px] ${hudSubText}`}>Rumbo</p>
-                              <p className="font-semibold">{telemetry.headingDeg.toFixed(0)}°</p>
-                            </div>
-                            <div className="px-2 py-1.5">
-                              <p className={`text-[9.5px] ${hudSubText}`}>Dist. a P1</p>
-                              <p className="font-semibold">
-                                {lastGpsAnchor ? `${lastGpsAnchor.distanceToP1M.toFixed(1)} m` : '—'}
-                              </p>
-                            </div>
-                          </div>
-
-                          {lastGpsAnchor && lastGpsAnchor.warnings.length > 0 && (
-                            <div className="space-y-1 rounded-md border border-[#C97643] bg-[#2A1F18]/90 px-2.5 py-2 text-[11px] text-[#E2A278]">
-                              {lastGpsAnchor.warnings.map((w, i) => (
-                                <p key={i} className="flex items-start gap-1.5">
-                                  <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-                                  <span>{w}</span>
-                                </p>
-                              ))}
-                            </div>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={gpsSamplingProgress !== null}
-                            onClick={() => void handleAutoLocateByGps()}
-                            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-[#1D5B8C] px-3 py-2 text-xs font-semibold text-white transition hover:opacity-95 disabled:opacity-60"
-                          >
-                            {gpsSamplingProgress !== null ? (
-                              <>
-                                <RefreshCw size={15} className="animate-spin" />
-                                <span className="font-data">
-                                  Promediando GPS ({gpsSamplingProgress}/5)...
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <LocateFixed size={15} strokeWidth={1.65} />
-                                <span>Ubicar mi lote por GPS (5 lecturas)</span>
-                              </>
-                            )}
-                          </button>
-
-                          {/* Ajustes finos compactos: N/S/E/O, Rotación, Espejo y Altura cámara */}
-                          <div className="grid grid-cols-1 gap-2 border-t border-current/15 pt-2 sm:grid-cols-2">
-                            <div className="space-y-1">
-                              <span className={`block text-[10.5px] ${hudSubText}`}>
-                                Ajuste fino N/S/E/O (±0.5 m)
+                          {/* 1. Punto inicial: Estoy parado en P1 / P2 / Poste específico */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`text-[10.5px] font-medium ${hudSubText}`}>
+                                Estoy parado en:
                               </span>
-                              <div className="grid grid-cols-4 gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleFineNudge(0, -0.5)}
-                                  className="flex min-h-[34px] items-center justify-center rounded border border-current/20 font-data text-[11px]"
-                                >
-                                  <ArrowUp size={13} /> N
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFineNudge(0, 0.5)}
-                                  className="flex min-h-[34px] items-center justify-center rounded border border-current/20 font-data text-[11px]"
-                                >
-                                  <ArrowDown size={13} /> S
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFineNudge(-0.5, 0)}
-                                  className="flex min-h-[34px] items-center justify-center rounded border border-current/20 font-data text-[11px]"
-                                >
-                                  <ArrowLeft size={13} /> O
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFineNudge(0.5, 0)}
-                                  className="flex min-h-[34px] items-center justify-center rounded border border-current/20 font-data text-[11px]"
-                                >
-                                  <ArrowRight size={13} /> E
-                                </button>
-                              </div>
+                              <span className="font-data rounded border border-[#3B8C57]/50 bg-[#1A2B20] px-1.5 py-0.5 text-[10px] font-semibold text-[#8CD3A4]">
+                                {standPointId}
+                              </span>
                             </div>
-
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[10.5px]">
-                                <span className={hudSubText}>Rotación fina / Espejo</span>
-                                <span className="font-data font-semibold">{sensorHeadingDeg}°</span>
-                              </div>
-                              <div className="grid grid-cols-5 gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {vertices.slice(0, 6).map((v) => (
                                 <button
+                                  key={v.id}
                                   type="button"
-                                  onClick={() => handleFineRotate(-5)}
-                                  className="min-h-[34px] rounded border border-current/20 font-data text-[10.5px]"
-                                >
-                                  -5°
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFineRotate(-1)}
-                                  className="min-h-[34px] rounded border border-current/20 font-data text-[10.5px]"
-                                >
-                                  -1°
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFineRotate(1)}
-                                  className="min-h-[34px] rounded border border-current/20 font-data text-[10.5px]"
-                                >
-                                  +1°
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFineRotate(5)}
-                                  className="min-h-[34px] rounded border border-current/20 font-data text-[10.5px]"
-                                >
-                                  +5°
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={handleToggleMirror}
-                                  title="Invertir espejo lateral"
-                                  className={`flex min-h-[34px] items-center justify-center rounded border ${
-                                    mirrorSide
+                                  onClick={() => handleSelectStandPoint(v.id)}
+                                  className={`min-h-[34px] rounded-md border px-2.5 font-data text-[11px] font-semibold transition ${
+                                    standPointId === v.id
                                       ? 'border-[#3B8C57] bg-[#1E5631] text-white'
-                                      : 'border-current/20'
+                                      : 'border-current/20 hover:border-current/40'
                                   }`}
                                 >
-                                  <FlipHorizontal2 size={14} />
+                                  {v.id}
+                                </button>
+                              ))}
+                              {structure.posts.length > 0 && (
+                                <select
+                                  aria-label="Elegir poste específico"
+                                  value={
+                                    structure.posts.some((p) => p.id === standPointId)
+                                      ? standPointId
+                                      : ''
+                                  }
+                                  onChange={(e) => {
+                                    if (e.target.value) handleSelectStandPoint(e.target.value);
+                                  }}
+                                  className={`font-data min-h-[34px] flex-1 rounded-md border border-current/25 px-2 text-[11px] font-semibold focus:outline-none ${
+                                    highSunMode ? 'bg-white text-black' : 'bg-[#222623] text-[#ECEEEB]'
+                                  }`}
+                                >
+                                  <option value="">Poste específico...</option>
+                                  {structure.posts.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.id} ({p.role})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* 2. Orientación Norte / P1→P2 (slider fino + botones ±1°/±5° + Espejo) */}
+                          <div className="space-y-1.5 border-t border-current/15 pt-2">
+                            <div className="flex items-center justify-between text-[10.5px]">
+                              <span className={hudSubText}>Orientación Norte / P1→P2</span>
+                              <span className="font-data font-semibold">
+                                {sensorHeadingDeg >= 0 ? '+' : ''}
+                                {sensorHeadingDeg}° (Rumbo {telemetry.headingDeg.toFixed(0)}°)
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-180}
+                              max={180}
+                              step={1}
+                              value={sensorHeadingDeg}
+                              onChange={(e) => handleSetHeadingOffset(Number(e.target.value))}
+                              aria-label="Ajuste fino de orientación Norte / P1→P2"
+                              className="h-2 w-full cursor-pointer accent-[#3B8C57]"
+                            />
+                            <div className="grid grid-cols-5 gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleFineRotate(-5)}
+                                className="min-h-[32px] rounded border border-current/20 font-data text-[10.5px]"
+                              >
+                                -5°
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFineRotate(-1)}
+                                className="min-h-[32px] rounded border border-current/20 font-data text-[10.5px]"
+                              >
+                                -1°
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFineRotate(1)}
+                                className="min-h-[32px] rounded border border-current/20 font-data text-[10.5px]"
+                              >
+                                +1°
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFineRotate(5)}
+                                className="min-h-[32px] rounded border border-current/20 font-data text-[10.5px]"
+                              >
+                                +5°
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleToggleMirror}
+                                title="Invertir espejo lateral"
+                                className={`flex min-h-[32px] items-center justify-center rounded border ${
+                                  mirrorSide
+                                    ? 'border-[#3B8C57] bg-[#1E5631] text-white'
+                                    : 'border-current/20'
+                                }`}
+                              >
+                                <FlipHorizontal2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 3. Largo de paso PDR (0.45 - 1.00 m) y Altura de cámara (1.00 - 2.20 m) */}
+                          <div className="grid grid-cols-1 gap-2 border-t border-current/15 pt-2 sm:grid-cols-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={hudSubText}>Largo de paso</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleChangeStepLength(
+                                      clampStepLengthMeters(stepLengthMeters - 0.05),
+                                    )
+                                  }
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                                >
+                                  <Minus size={13} />
+                                </button>
+                                <span className="font-data w-13 text-center text-xs font-semibold">
+                                  {stepLengthMeters.toFixed(2)} m
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleChangeStepLength(
+                                      clampStepLengthMeters(stepLengthMeters + 0.05),
+                                    )
+                                  }
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                                >
+                                  <Plus size={13} />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={hudSubText}>Altura cámara</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleChangeCameraHeight(
+                                      clampCameraHeightMeters(cameraHeightMeters - 0.05),
+                                    )
+                                  }
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                                >
+                                  <Minus size={13} />
+                                </button>
+                                <span className="font-data w-13 text-center text-xs font-semibold">
+                                  {cameraHeightMeters.toFixed(2)} m
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleChangeCameraHeight(
+                                      clampCameraHeightMeters(cameraHeightMeters + 0.05),
+                                    )
+                                  }
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                                >
+                                  <Plus size={13} />
                                 </button>
                               </div>
                             </div>
                           </div>
 
-                          {/* Altura de cámara configurable (1.00 - 2.20 m, defecto 1.60 m) */}
-                          <div className="flex items-center justify-between gap-2 border-t border-current/15 pt-2">
-                            <span className={hudSubText}>Altura de cámara (ojos/pecho)</span>
-                            <div className="flex items-center gap-1.5">
+                          {/* 4. GPS 1 vez (congela posición) + Switch secundario "Seguir GPS en vivo" APAGADO por defecto */}
+                          <div className="space-y-2 border-t border-current/15 pt-2">
+                            {lastGpsAnchor && lastGpsAnchor.warnings.length > 0 && (
+                              <div className="space-y-1 rounded-md border border-[#C97643] bg-[#2A1F18]/90 px-2.5 py-1.5 text-[11px] text-[#E2A278]">
+                                {lastGpsAnchor.warnings.map((w, i) => (
+                                  <p key={i} className="flex items-start gap-1.5">
+                                    <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                                    <span>{w}</span>
+                                  </p>
+                                ))}
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={gpsSamplingProgress !== null}
+                              onClick={() => void handleAutoLocateByGps()}
+                              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md bg-[#1D5B8C] px-3 py-2 text-xs font-semibold text-white transition hover:opacity-95 disabled:opacity-60"
+                            >
+                              {gpsSamplingProgress !== null ? (
+                                <>
+                                  <RefreshCw size={15} className="animate-spin" />
+                                  <span className="font-data">
+                                    Promediando GPS ({gpsSamplingProgress}/5)...
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <LocateFixed size={15} strokeWidth={1.65} />
+                                  <span>Ubicar 1 vez por GPS</span>
+                                  {liveGpsAccuracyM !== null && (
+                                    <span className="font-data rounded bg-black/25 px-1.5 py-0.5 text-[10px]">
+                                      ±{liveGpsAccuracyM.toFixed(1)}m
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </button>
+
+                            <div className="flex items-center justify-between gap-2 rounded-md border border-current/15 px-2.5 py-1.5">
+                              <div>
+                                <p className="text-[11px] font-medium">Seguir GPS en vivo</p>
+                                <p className={`text-[10px] ${hudSubText}`}>
+                                  {gpsAutoFollow
+                                    ? 'Activo (puede causar saltos de ±5 m)'
+                                    : 'Congelado (recomendado para caminar por pasos)'}
+                                </p>
+                              </div>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleChangeCameraHeight(
-                                    clampCameraHeightMeters(cameraHeightMeters - 0.05),
-                                  )
-                                }
-                                className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                                role="switch"
+                                aria-checked={gpsAutoFollow}
+                                onClick={() => setGpsAutoFollow((v) => !v)}
+                                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition ${
+                                  gpsAutoFollow
+                                    ? 'border-[#3B8C57] bg-[#1E5631]'
+                                    : 'border-current/25 bg-black/30'
+                                }`}
                               >
-                                <Minus size={14} />
+                                <span
+                                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                                    gpsAutoFollow ? 'translate-x-5' : 'translate-x-1'
+                                  }`}
+                                />
                               </button>
-                              <span className="font-data w-14 text-center text-xs font-semibold">
-                                {cameraHeightMeters.toFixed(2)} m
-                              </span>
+                            </div>
+
+                            {/* Ajuste fino N/S/E/O (±0.5 m) */}
+                            <div className="grid grid-cols-4 gap-1">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleChangeCameraHeight(
-                                    clampCameraHeightMeters(cameraHeightMeters + 0.05),
-                                  )
-                                }
-                                className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                                onClick={() => handleFineNudge(0, -0.5)}
+                                className="flex min-h-[32px] items-center justify-center rounded border border-current/20 font-data text-[10.5px]"
                               >
-                                <Plus size={14} />
+                                <ArrowUp size={12} /> N 0.5m
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFineNudge(0, 0.5)}
+                                className="flex min-h-[32px] items-center justify-center rounded border border-current/20 font-data text-[10.5px]"
+                              >
+                                <ArrowDown size={12} /> S 0.5m
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFineNudge(-0.5, 0)}
+                                className="flex min-h-[32px] items-center justify-center rounded border border-current/20 font-data text-[10.5px]"
+                              >
+                                <ArrowLeft size={12} /> O 0.5m
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFineNudge(0.5, 0)}
+                                className="flex min-h-[32px] items-center justify-center rounded border border-current/20 font-data text-[10.5px]"
+                              >
+                                <ArrowRight size={12} /> E 0.5m
                               </button>
                             </div>
                           </div>
@@ -2145,11 +2445,11 @@ export function ArFieldView({
                   <div className="border-t border-current/15 p-2.5">
                     <button
                       type="button"
-                      onClick={handleLockAndWalk}
+                      onClick={() => void handleLockAndWalk()}
                       className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-md bg-[#1E5631] px-4 text-xs font-semibold text-white transition hover:bg-[#164225]"
                     >
                       <Lock size={15} strokeWidth={1.8} />
-                      <span>Bloquear Diseño y Pasar a Caminar</span>
+                      <span>Bloquear Diseño y Pasar a Caminar 🔒</span>
                     </button>
                   </div>
                 </div>
@@ -2158,14 +2458,13 @@ export function ArFieldView({
           )}
 
           {/* =============================================================== */}
-          {/* ESTADO B — MODO CAMINAR Y MARCAR (`arUiMode === 'walk'`)         */}
-          {/* Solo 3 elementos minimalistas y ergonómicos: sin estorbos        */}
+          {/* ESTADO B — MODO CAMINAR 🔒 (PDR — CERO SLIDERS EN PANTALLA)      */}
           {/* =============================================================== */}
           {arUiMode === 'walk' && (
             <>
-              {/* ELEMENTO 1: Pastilla superior compacta (objetivo, distancia, flecha, avance, candado) */}
+              {/* PASTILLA SUPERIOR COMPACTA: objetivo más cercano, pasos y candado 🔓 Ajustar */}
               <div className="flex items-start justify-between gap-2">
-                <div className={`pointer-events-auto flex min-w-0 flex-1 items-center justify-between gap-2.5 rounded-lg px-3 py-2 ${hudSurface}`}>
+                <div className={`pointer-events-auto flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-3 py-2 ${hudSurface}`}>
                   <div className="flex min-w-0 items-center gap-2.5">
                     {nearest ? (
                       <div
@@ -2188,43 +2487,51 @@ export function ArFieldView({
 
                     <div className="min-w-0">
                       <p className="truncate text-xs font-semibold">
-                        {nearest ? `${nearest.target.label} · ${nearest.target.subLabel}` : 'Replanteo completado'}
+                        {nearest
+                          ? `${nearest.target.id} · ${formatArDistance(nearest.distMeters)} ${
+                              nearest.directionLabel === 'Adelante'
+                                ? '↑'
+                                : nearest.directionLabel === 'Derecha'
+                                  ? '↗'
+                                  : nearest.directionLabel === 'Izquierda'
+                                    ? '↖'
+                                    : '↓'
+                            }`
+                          : 'Replanteo completado'}
                       </p>
-                      <div className="mt-0.5 flex items-center gap-2 font-data text-[11px]">
-                        {nearest && (
-                          <span className="font-semibold text-[#8CD3A4]">
-                            {formatArDistance(nearest.distMeters)}
-                          </span>
-                        )}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-data text-[11px]">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#8CD3A4]">
+                          <Footprints size={12} strokeWidth={1.75} />
+                          <span>{pdrStepsCount} pasos</span>
+                          {pdrDistanceM > 0 && (
+                            <span className="opacity-75">({pdrDistanceM.toFixed(1)} m)</span>
+                          )}
+                        </span>
                         <span className={hudSubText}>
-                          {progressSummary.done} / {progressSummary.total}
+                          {progressSummary.done}/{progressSummary.total}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Candado de desbloqueo (requiere doble toque) */}
+                  {/* Candado de desbloqueo con confirmación */}
                   <button
                     type="button"
                     onClick={handleRequestUnlock}
-                    title="Doble toque para volver a Modo Ajuste"
+                    title="Toca dos veces para volver a Modo Ajuste"
                     className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold transition ${
-                      Date.now() < unlockArmUntil
+                      unlockArmed
                         ? 'border-[#C97643] bg-[#2A1F18] text-[#E2A278]'
                         : 'border-current/20'
                     }`}
                   >
-                    {Date.now() < unlockArmUntil ? (
-                      <Unlock size={13} strokeWidth={1.75} />
-                    ) : (
-                      <Lock size={13} strokeWidth={1.75} />
-                    )}
-                    <span>{Date.now() < unlockArmUntil ? 'Confirmar' : 'Ajustar'}</span>
+                    <Unlock size={13} strokeWidth={1.75} />
+                    <span>{unlockArmed ? 'Confirmar' : 'Ajustar'}</span>
                   </button>
                 </div>
               </div>
 
-              {/* ELEMENTO 2: Tira lateral mínima (3 íconos pequeños a la derecha) */}
+              {/* Tira lateral mínima (3 íconos pequeños a la derecha, sin sliders) */}
               <div className="flex items-center justify-end">
                 <div className={`pointer-events-auto flex flex-col gap-1.5 rounded-lg p-1.5 ${hudSurface}`}>
                   <button
@@ -2267,11 +2574,63 @@ export function ArFieldView({
                 </div>
               </div>
 
-              {/* ELEMENTO 3: Barra inferior ergonómica de 2 botones grandes (pulgar, min-h-[52px]) */}
+              {/* BARRA INFERIOR ERGONÓMICA: 3 CONTROLES + SELECTOR 1-TOQUE DE RE-ANCLAJE */}
               <div className="pointer-events-auto mx-auto w-full max-w-xl space-y-2">
                 {actionToast && (
                   <div className="rounded-md border border-[#3B8C57] bg-[#181B19]/95 px-3 py-1.5 text-center text-xs font-medium text-[#8CD3A4]">
                     {actionToast}
+                  </div>
+                )}
+
+                {/* Selector rápido de 1 toque para "Estoy aquí (Re-anclar)" */}
+                {reanchorSheetOpen && (
+                  <div className={`space-y-2 rounded-lg p-3 shadow-lg ${hudSurface}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold">
+                        Re-anclar posición exacta (error → 0 cm)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setReanchorSheetOpen(false)}
+                        aria-label="Cerrar selector de re-anclaje"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-current/20"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+
+                    {nearestReanchorOption && (
+                      <button
+                        type="button"
+                        onClick={() => handleReanchorAtOption(nearestReanchorOption.option)}
+                        className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-md border border-[#3B8C57] bg-[#1A2B20] px-3 text-xs font-semibold text-[#8CD3A4]"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin size={14} />
+                          <span>Sugerido: Estoy en {nearestReanchorOption.option.id}</span>
+                        </span>
+                        <span className="font-data text-[10.5px]">
+                          a {formatArDistance(nearestReanchorOption.distM)}
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pt-0.5">
+                      {reanchorOptions.map((opt) => (
+                        <button
+                          key={`reanchor-${opt.kind}-${opt.id}`}
+                          type="button"
+                          onClick={() => handleReanchorAtOption(opt)}
+                          className={`min-h-[34px] rounded-md border px-2.5 font-data text-[11px] font-semibold transition ${
+                            nearestReanchorOption?.option.id === opt.id
+                              ? 'border-[#3B8C57] bg-[#1E5631] text-white'
+                              : 'border-current/20 hover:border-current/45'
+                          }`}
+                        >
+                          {opt.id}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -2317,23 +2676,38 @@ export function ArFieldView({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2.5">
+                {/* 3 CONTROLES ERGONÓMICOS: Re-anclar | +1 Paso | Marcar Listo */}
+                <div className="grid grid-cols-[1.2fr_0.85fr_1.15fr] gap-2">
                   <button
                     type="button"
-                    onClick={handleLevelFloorHere}
-                    className={`flex min-h-[52px] items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold transition sm:text-sm ${hudSurface}`}
+                    onClick={() => setReanchorSheetOpen((v) => !v)}
+                    className={`flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
+                      reanchorSheetOpen
+                        ? 'border border-[#3B8C57] bg-[#1A2B20] text-[#8CD3A4]'
+                        : hudSurface
+                    }`}
                   >
-                    <Mountain size={16} strokeWidth={1.7} />
-                    <span>Nivelar piso aquí</span>
+                    <MapPin size={15} strokeWidth={1.75} className="shrink-0" />
+                    <span className="truncate">Estoy aquí (Re-anclar)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleManualStepForward}
+                    title={`Avanzar manualmente ${stepLengthMeters.toFixed(2)} m en el rumbo actual`}
+                    className={`flex min-h-[52px] items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold transition ${hudSurface}`}
+                  >
+                    <Footprints size={15} strokeWidth={1.75} className="shrink-0 text-[#8CD3A4]" />
+                    <span>+1 Paso</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={!nearest}
                     onClick={handleMarkNearestDone}
-                    className="flex min-h-[52px] items-center justify-center gap-2 rounded-lg border border-[#1E5631] bg-[#1E5631] px-3 text-xs font-semibold text-white transition hover:bg-[#164225] disabled:opacity-45 sm:text-sm"
+                    className="flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg border border-[#1E5631] bg-[#1E5631] px-2.5 text-xs font-semibold text-white transition hover:bg-[#164225] disabled:opacity-45"
                   >
-                    <Check size={17} strokeWidth={2} />
+                    <Check size={17} strokeWidth={2} className="shrink-0" />
                     <span>Marcar Listo</span>
                   </button>
                 </div>

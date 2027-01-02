@@ -177,15 +177,19 @@ export class ArStakingEngine {
   private onSessionEndCb: (() => void) | null = null;
   private loggedFirstLoopFrame = false;
 
-  // Estado Modo 2: Cámara Live + Sensores (Giroscopio / Brújula suavizado con filtro pasa-bajos)
+  // Estado Modo 2: Cámara Live + Sensores PDR (Podómetro + Brújula suavizado con filtro pasa-bajos)
   private cameraHeightMeters = DEFAULT_CAMERA_HEIGHT_M;
   private sensorPos = new THREE.Vector3(0, DEFAULT_CAMERA_HEIGHT_M, 0);
   private sensorFloorY = 0;
   private sensorHeadingOffsetDeg = 0;
+  private sensorPosProvider:
+    | ((nowMs: number) => { x: number; z: number; terrainY?: number } | null)
+    | null = null;
+  private lastCamForwardXZ = { x: 1, z: 0 };
   private hasDeviceOrientation = false;
   private orientationFilter = new LowPassOrientationFilter(0.22);
   private deviceEuler = { alpha: 0, beta: Math.PI / 2, gamma: 0 };
-  private manualSensorYaw = 0;
+  private manualSensorYaw = -Math.PI / 2;
   private manualSensorPitch = -0.15;
   private lastPitchDeg = 0;
   private lastHeadingDeg = 0;
@@ -515,11 +519,12 @@ export class ArStakingEngine {
     this.sensorFloorY = initialStandPos.y - this.cameraHeightMeters;
     this.sensorPos.set(initialStandPos.x, initialStandPos.y, initialStandPos.z);
     this.hasDeviceOrientation = false;
-    this.manualSensorYaw = 0;
+    // Por defecto mirando a lo largo de +X (eje P1 -> P2) cuando no hay giroscopio activo
+    this.manualSensorYaw = -Math.PI / 2;
     this.manualSensorPitch = -0.15;
 
     window.addEventListener('deviceorientation', this.boundDeviceOrientation, true);
-    this.callbacks.onLog?.('Sensores 3DoF activos con filtro pasa-bajos');
+    this.callbacks.onLog?.('Cámara PDR activa (Giroscopio + Podómetro)');
 
     this.lastFrameTime = performance.now();
     this.fpsLastSample = performance.now();
@@ -554,6 +559,20 @@ export class ArStakingEngine {
 
   public setCameraSensorHeadingOffset(deg: number): void {
     this.sensorHeadingOffsetDeg = deg;
+  }
+
+  public setSensorPositionProvider(
+    provider: ((nowMs: number) => { x: number; z: number; terrainY?: number } | null) | null,
+  ): void {
+    this.sensorPosProvider = provider;
+  }
+
+  /**
+   * Rumbo horizontal actual de la cámara en radianes respecto al eje +X (`P1 -> P2`),
+   * listo para `cos(rad)` en X y `sin(rad)` en Z del motor PDR.
+   */
+  public getCameraForwardHeadingRad(): number {
+    return Math.atan2(this.lastCamForwardXZ.z, this.lastCamForwardXZ.x);
   }
 
   public getTrackingPose(): ArTrackingPose {
@@ -936,7 +955,16 @@ export class ArStakingEngine {
         this.reticleDotMat.color.set('#facc15');
       }
     } else if (this.mode === 'camera-sensors') {
-      // Posición fijada por el usuario (ej. "Estoy parado en P1" + pasos táctiles)
+      // Anclaje real de cámara en coordenadas del lote (PDR interpolado a 60 FPS)
+      if (this.sensorPosProvider) {
+        const sampled = this.sensorPosProvider(performance.now());
+        if (sampled && Number.isFinite(sampled.x) && Number.isFinite(sampled.z)) {
+          if (typeof sampled.terrainY === 'number' && Number.isFinite(sampled.terrainY)) {
+            this.sensorFloorY = sampled.terrainY;
+          }
+          this.sensorPos.set(sampled.x, this.sensorFloorY + this.cameraHeightMeters, sampled.z);
+        }
+      }
       this.camera.position.copy(this.sensorPos);
 
       if (this.hasDeviceOrientation) {
@@ -972,6 +1000,7 @@ export class ArStakingEngine {
       camPos = { x: this.sensorPos.x, y: this.sensorPos.y, z: this.sensorPos.z };
       const horizLen = Math.hypot(wd.x, wd.z) || 1;
       camForwardXZ = { x: wd.x / horizLen, z: wd.z / horizLen };
+      this.lastCamForwardXZ = camForwardXZ;
 
       this.reticleValid = false;
       this.reticleMode = 'none';

@@ -90,9 +90,10 @@ function snapValue(v: number, step: number): number {
 }
 
 function chooseScaleBarMeters(pxPerMeter: number): number {
+  const safePxPerMeter = Number.isFinite(pxPerMeter) && pxPerMeter > 0.1 ? pxPerMeter : 24;
   const targetPx = 110;
-  const rawMeters = targetPx / pxPerMeter;
-  const nice = [1, 2, 5, 10, 20, 25, 50];
+  const rawMeters = targetPx / safePxPerMeter;
+  const nice = [0.5, 1, 2, 5, 10, 20, 25, 50, 100];
   let best = nice[0];
   let minDiff = Infinity;
   for (const m of nice) {
@@ -162,11 +163,89 @@ export function PlotCanvas2D({
   }, [onRegisterSvgGetter]);
 
   const [size, setSize] = useState({ width: 900, height: 640 });
+  const safeSize = useMemo(
+    () => ({
+      width: Number.isFinite(size.width) && size.width >= 10 ? size.width : 900,
+      height: Number.isFinite(size.height) && size.height >= 10 ? size.height : 640,
+    }),
+    [size.height, size.width],
+  );
+
+  // Encuadre base del lote + límites seguros de zoom (0.25x..20x) y pan alrededor del bounding box
+  const baseFit = useMemo(() => {
+    const { bounds } = metrics;
+    const minX = Number.isFinite(bounds.minX) ? bounds.minX : 0;
+    const maxX = Number.isFinite(bounds.maxX) ? bounds.maxX : 20;
+    const minY = Number.isFinite(bounds.minY) ? bounds.minY : 0;
+    const maxY = Number.isFinite(bounds.maxY) ? bounds.maxY : 15;
+    const widthM = Math.max(1, maxX - minX);
+    const heightM = Math.max(1, maxY - minY);
+    const padM = Math.max(4.5, Math.min(12, Math.max(widthM, heightM) * 0.2));
+    const spanX = Math.max(widthM + padM * 2, 12);
+    const spanY = Math.max(heightM + padM * 2, 12);
+    const rawFit = Math.min(safeSize.width / spanX, safeSize.height / spanY);
+    const fitPxPerMeter = Number.isFinite(rawFit) && rawFit > 0
+      ? Math.max(2, Math.min(120, rawFit))
+      : 24;
+    const minPxPerMeter = Math.max(0.5, fitPxPerMeter * 0.25);
+    const maxPxPerMeter = Math.min(600, Math.max(120, fitPxPerMeter * 20));
+    const panMarginX = Math.max(widthM * 1.5, 25);
+    const panMarginY = Math.max(heightM * 1.5, 25);
+
+    return {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      centerX: (minX + maxX) * 0.5,
+      centerY: (minY + maxY) * 0.5,
+      fitPxPerMeter,
+      minPxPerMeter,
+      maxPxPerMeter,
+      panMinX: minX - panMarginX,
+      panMaxX: maxX + panMarginX,
+      panMinY: minY - panMarginY,
+      panMaxY: maxY + panMarginY,
+    };
+  }, [metrics, safeSize.height, safeSize.width]);
+
+  const sanitizeCamera = useCallback(
+    (candidate: Camera, fallback?: Camera): Camera => {
+      const fbCenterX =
+        fallback && Number.isFinite(fallback.centerX) ? fallback.centerX : baseFit.centerX;
+      const fbCenterY =
+        fallback && Number.isFinite(fallback.centerY) ? fallback.centerY : baseFit.centerY;
+      const fbScale =
+        fallback && Number.isFinite(fallback.pxPerMeter) && fallback.pxPerMeter > 0
+          ? fallback.pxPerMeter
+          : baseFit.fitPxPerMeter;
+
+      const rawScale =
+        Number.isFinite(candidate.pxPerMeter) && candidate.pxPerMeter > 0
+          ? candidate.pxPerMeter
+          : fbScale;
+      const pxPerMeter = Math.max(
+        baseFit.minPxPerMeter,
+        Math.min(baseFit.maxPxPerMeter, rawScale),
+      );
+
+      const rawCx = Number.isFinite(candidate.centerX) ? candidate.centerX : fbCenterX;
+      const rawCy = Number.isFinite(candidate.centerY) ? candidate.centerY : fbCenterY;
+      const centerX = Math.max(baseFit.panMinX, Math.min(baseFit.panMaxX, rawCx));
+      const centerY = Math.max(baseFit.panMinY, Math.min(baseFit.panMaxY, rawCy));
+
+      return { centerX, centerY, pxPerMeter };
+    },
+    [baseFit],
+  );
+
   const [camera, setCamera] = useState<Camera>({
     centerX: 13,
     centerY: 8.5,
     pxPerMeter: 24,
   });
+  const cameraRef = useRef<Camera>(camera);
+  cameraRef.current = camera;
   const hasAutoFittedRef = useRef(false);
 
   const [draggingVertexIdx, setDraggingVertexIdx] = useState<number | null>(null);
@@ -175,26 +254,59 @@ export function PlotCanvas2D({
   const plantDragOriginRef = useRef<{ sx: number; sy: number; moved: boolean } | null>(null);
 
   const [isPanning, setIsPanning] = useState(false);
-  const panStartRef = useRef<{ sx: number; sy: number; cx: number; cy: number } | null>(null);
+  const activePointersRef = useRef<Map<number, Point2D>>(new Map());
+  const panStartRef = useRef<{
+    pointerId: number;
+    sx: number;
+    sy: number;
+    cx: number;
+    cy: number;
+  } | null>(null);
+  const pinchStartRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    startCam: Camera;
+  } | null>(null);
   const [hoverWorld, setHoverWorld] = useState<Point2D | null>(null);
 
+  const safeCamera = useMemo(() => sanitizeCamera(camera), [camera, sanitizeCamera]);
+
   const fitToView = useCallback(
-    (targetWidth = size.width, targetHeight = size.height) => {
+    (targetWidth = safeSize.width, targetHeight = safeSize.height) => {
+      const w = Number.isFinite(targetWidth) && targetWidth >= 10 ? targetWidth : safeSize.width;
+      const h = Number.isFinite(targetHeight) && targetHeight >= 10 ? targetHeight : safeSize.height;
       const { bounds } = metrics;
-      const padM = 5.5;
-      const spanX = Math.max(bounds.width + padM * 2, 12);
-      const spanY = Math.max(bounds.height + padM * 2, 12);
-      const pxPerMeter = Math.max(
-        8,
-        Math.min(80, Math.min(targetWidth / spanX, targetHeight / spanY)),
-      );
+      const minX = Number.isFinite(bounds.minX) ? bounds.minX : 0;
+      const maxX = Number.isFinite(bounds.maxX) ? bounds.maxX : 20;
+      const minY = Number.isFinite(bounds.minY) ? bounds.minY : 0;
+      const maxY = Number.isFinite(bounds.maxY) ? bounds.maxY : 15;
+      const widthM = Math.max(1, maxX - minX);
+      const heightM = Math.max(1, maxY - minY);
+      const padM = Math.max(4.5, Math.min(12, Math.max(widthM, heightM) * 0.2));
+      const spanX = Math.max(widthM + padM * 2, 12);
+      const spanY = Math.max(heightM + padM * 2, 12);
+      const rawScale = Math.min(w / spanX, h / spanY);
+      const pxPerMeter = Number.isFinite(rawScale) && rawScale > 0
+        ? Math.max(2, Math.min(120, rawScale))
+        : 24;
+
+      activePointersRef.current.clear();
+      panStartRef.current = null;
+      pinchStartRef.current = null;
+      setIsPanning(false);
+      setDraggingVertexIdx(null);
+      setDraggingObstacleId(null);
+      setDraggingPlantKey(null);
+      plantDragOriginRef.current = null;
+
       setCamera({
-        centerX: (bounds.minX + bounds.maxX) * 0.5,
-        centerY: (bounds.minY + bounds.maxY) * 0.5,
+        centerX: (minX + maxX) * 0.5,
+        centerY: (minY + maxY) * 0.5,
         pxPerMeter,
       });
     },
-    [metrics, size.height, size.width],
+    [metrics, safeSize.height, safeSize.width],
   );
 
   useEffect(() => {
@@ -203,7 +315,15 @@ export function PlotCanvas2D({
 
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (!rect || rect.width < 10 || rect.height < 10) return;
+      if (
+        !rect ||
+        !Number.isFinite(rect.width) ||
+        !Number.isFinite(rect.height) ||
+        rect.width < 10 ||
+        rect.height < 10
+      ) {
+        return;
+      }
       setSize({ width: rect.width, height: rect.height });
       if (!hasAutoFittedRef.current) {
         hasAutoFittedRef.current = true;
@@ -216,80 +336,222 @@ export function PlotCanvas2D({
   }, [fitToView]);
 
   const worldToScreen = useCallback(
-    (pt: Point2D): Point2D => ({
-      x: size.width * 0.5 + (pt.x - camera.centerX) * camera.pxPerMeter,
-      y: size.height * 0.5 + (pt.y - camera.centerY) * camera.pxPerMeter,
-    }),
-    [camera.centerX, camera.centerY, camera.pxPerMeter, size.height, size.width],
+    (pt: Point2D): Point2D => {
+      const px = Number.isFinite(pt.x) ? pt.x : 0;
+      const py = Number.isFinite(pt.y) ? pt.y : 0;
+      return {
+        x: safeSize.width * 0.5 + (px - safeCamera.centerX) * safeCamera.pxPerMeter,
+        y: safeSize.height * 0.5 + (py - safeCamera.centerY) * safeCamera.pxPerMeter,
+      };
+    },
+    [safeCamera.centerX, safeCamera.centerY, safeCamera.pxPerMeter, safeSize.height, safeSize.width],
   );
 
   const screenToWorld = useCallback(
-    (sx: number, sy: number): Point2D => ({
-      x: camera.centerX + (sx - size.width * 0.5) / camera.pxPerMeter,
-      y: camera.centerY + (sy - size.height * 0.5) / camera.pxPerMeter,
-    }),
-    [camera.centerX, camera.centerY, camera.pxPerMeter, size.height, size.width],
+    (sx: number, sy: number): Point2D => {
+      const safeSx = Number.isFinite(sx) ? sx : safeSize.width * 0.5;
+      const safeSy = Number.isFinite(sy) ? sy : safeSize.height * 0.5;
+      return {
+        x: safeCamera.centerX + (safeSx - safeSize.width * 0.5) / safeCamera.pxPerMeter,
+        y: safeCamera.centerY + (safeSy - safeSize.height * 0.5) / safeCamera.pxPerMeter,
+      };
+    },
+    [safeCamera.centerX, safeCamera.centerY, safeCamera.pxPerMeter, safeSize.height, safeSize.width],
   );
 
-  const getLocalPointer = useCallback((clientX: number, clientY: number): Point2D => {
-    const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
-    return { x: clientX - rect.left, y: clientY - rect.top };
-  }, []);
+  /**
+   * Convierte coordenadas de puntero en pantalla (`clientX`, `clientY`) a unidades exactas
+   * del `viewBox` SVG aplicando la relación `viewBoxWidth / containerRect.width`.
+   */
+  const getLocalPointer = useCallback(
+    (clientX: number, clientY: number): Point2D | null => {
+      const rect = svgRef.current?.getBoundingClientRect();
+      if (
+        !rect ||
+        !Number.isFinite(rect.width) ||
+        !Number.isFinite(rect.height) ||
+        rect.width < 1 ||
+        rect.height < 1
+      ) {
+        return null;
+      }
+      const scaleX = safeSize.width / rect.width;
+      const scaleY = safeSize.height / rect.height;
+      const x = (clientX - rect.left) * scaleX;
+      const y = (clientY - rect.top) * scaleY;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      return { x, y };
+    },
+    [safeSize.height, safeSize.width],
+  );
 
   const handleWheel = useCallback(
     (e: React.WheelEvent<SVGSVGElement>) => {
       e.preventDefault();
       const ptr = getLocalPointer(e.clientX, e.clientY);
+      if (!ptr) return;
       const worldBefore = screenToWorld(ptr.x, ptr.y);
       const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
 
       setCamera((prev) => {
-        const nextScale = Math.max(8, Math.min(110, prev.pxPerMeter * factor));
-        const nextCenterX = worldBefore.x - (ptr.x - size.width * 0.5) / nextScale;
-        const nextCenterY = worldBefore.y - (ptr.y - size.height * 0.5) / nextScale;
-        return {
-          centerX: nextCenterX,
-          centerY: nextCenterY,
-          pxPerMeter: nextScale,
-        };
+        const current = sanitizeCamera(prev);
+        const nextScale = Math.max(
+          baseFit.minPxPerMeter,
+          Math.min(baseFit.maxPxPerMeter, current.pxPerMeter * factor),
+        );
+        const nextCenterX = worldBefore.x - (ptr.x - safeSize.width * 0.5) / nextScale;
+        const nextCenterY = worldBefore.y - (ptr.y - safeSize.height * 0.5) / nextScale;
+        return sanitizeCamera(
+          {
+            centerX: nextCenterX,
+            centerY: nextCenterY,
+            pxPerMeter: nextScale,
+          },
+          current,
+        );
       });
     },
-    [getLocalPointer, screenToWorld, size.height, size.width],
+    [baseFit.maxPxPerMeter, baseFit.minPxPerMeter, getLocalPointer, safeSize.height, safeSize.width, sanitizeCamera, screenToWorld],
   );
 
   const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const ptr = getLocalPointer(e.clientX, e.clientY);
-    if (isPlacingTank && onPlaceTankAt) {
-      const worldPt = screenToWorld(ptr.x, ptr.y);
-      onPlaceTankAt({
-        x: snapValue(worldPt.x, 0.1),
-        y: snapValue(worldPt.y, 0.1),
-      });
-      return;
+    if (!ptr) return;
+
+    if (activePointersRef.current.size === 0) {
+      if (isPlacingTank && onPlaceTankAt) {
+        const worldPt = screenToWorld(ptr.x, ptr.y);
+        if (Number.isFinite(worldPt.x) && Number.isFinite(worldPt.y)) {
+          onPlaceTankAt({
+            x: snapValue(worldPt.x, 0.1),
+            y: snapValue(worldPt.y, 0.1),
+          });
+        }
+        return;
+      }
+      if (placingObstacleKind) {
+        const worldPt = screenToWorld(ptr.x, ptr.y);
+        if (Number.isFinite(worldPt.x) && Number.isFinite(worldPt.y)) {
+          onPlaceObstacleAt({
+            x: snapValue(worldPt.x, 0.1),
+            y: snapValue(worldPt.y, 0.1),
+          });
+        }
+        return;
+      }
     }
-    if (placingObstacleKind) {
-      const worldPt = screenToWorld(ptr.x, ptr.y);
-      onPlaceObstacleAt({
-        x: snapValue(worldPt.x, 0.1),
-        y: snapValue(worldPt.y, 0.1),
-      });
-      return;
+
+    activePointersRef.current.set(e.pointerId, ptr);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // WebView puede rechazar capture si el puntero ya cerró
     }
-    setIsPanning(true);
-    panStartRef.current = {
-      sx: ptr.x,
-      sy: ptr.y,
-      cx: camera.centerX,
-      cy: camera.centerY,
-    };
-    e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (activePointersRef.current.size === 1) {
+      const currCam = sanitizeCamera(cameraRef.current);
+      pinchStartRef.current = null;
+      panStartRef.current = {
+        pointerId: e.pointerId,
+        sx: ptr.x,
+        sy: ptr.y,
+        cx: currCam.centerX,
+        cy: currCam.centerY,
+      };
+      setIsPanning(true);
+    } else if (activePointersRef.current.size >= 2) {
+      // Transición a pinch-zoom con 2 dedos: cancelar arrastres de elementos y fijar base
+      setDraggingVertexIdx(null);
+      setDraggingObstacleId(null);
+      setDraggingPlantKey(null);
+      plantDragOriginRef.current = null;
+      panStartRef.current = null;
+      setIsPanning(false);
+
+      const pts = Array.from(activePointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (Number.isFinite(dist) && dist >= 1) {
+        pinchStartRef.current = {
+          dist,
+          midX: (p1.x + p2.x) * 0.5,
+          midY: (p1.y + p2.y) * 0.5,
+          startCam: sanitizeCamera(cameraRef.current),
+        };
+      } else {
+        pinchStartRef.current = null;
+      }
+    }
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const ptr = getLocalPointer(e.clientX, e.clientY);
+    if (!ptr) return;
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, ptr);
+    }
+
+    // Pinch-zoom táctil con 2 dedos (con protección anti división por cero < 1 px y NaN)
+    if (activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const currDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const currMidX = (p1.x + p2.x) * 0.5;
+      const currMidY = (p1.y + p2.y) * 0.5;
+
+      if (!Number.isFinite(currDist) || currDist < 1) {
+        return;
+      }
+
+      if (!pinchStartRef.current) {
+        pinchStartRef.current = {
+          dist: currDist,
+          midX: currMidX,
+          midY: currMidY,
+          startCam: sanitizeCamera(cameraRef.current),
+        };
+        return;
+      }
+
+      const start = pinchStartRef.current;
+      if (!Number.isFinite(start.dist) || start.dist < 1) return;
+
+      const scaleRatio = currDist / start.dist;
+      if (!Number.isFinite(scaleRatio) || scaleRatio <= 0) return;
+
+      const startCam = start.startCam;
+      const anchorWorldX =
+        startCam.centerX + (start.midX - safeSize.width * 0.5) / startCam.pxPerMeter;
+      const anchorWorldY =
+        startCam.centerY + (start.midY - safeSize.height * 0.5) / startCam.pxPerMeter;
+      const nextScale = Math.max(
+        baseFit.minPxPerMeter,
+        Math.min(baseFit.maxPxPerMeter, startCam.pxPerMeter * scaleRatio),
+      );
+      const nextCenterX = anchorWorldX - (currMidX - safeSize.width * 0.5) / nextScale;
+      const nextCenterY = anchorWorldY - (currMidY - safeSize.height * 0.5) / nextScale;
+
+      if (
+        Number.isFinite(nextCenterX) &&
+        Number.isFinite(nextCenterY) &&
+        Number.isFinite(nextScale)
+      ) {
+        setCamera((prev) =>
+          sanitizeCamera(
+            { centerX: nextCenterX, centerY: nextCenterY, pxPerMeter: nextScale },
+            prev,
+          ),
+        );
+      }
+      return;
+    }
+
     const w = screenToWorld(ptr.x, ptr.y);
+    if (!Number.isFinite(w.x) || !Number.isFinite(w.y)) return;
     setHoverWorld(w);
 
     if (draggingVertexIdx !== null) {
@@ -323,34 +585,64 @@ export function PlotCanvas2D({
       return;
     }
 
-    if (isPanning && panStartRef.current) {
-      const dx = (ptr.x - panStartRef.current.sx) / camera.pxPerMeter;
-      const dy = (ptr.y - panStartRef.current.sy) / camera.pxPerMeter;
-      setCamera((prev) => ({
-        ...prev,
-        centerX: panStartRef.current!.cx - dx,
-        centerY: panStartRef.current!.cy - dy,
-      }));
+    const panStart = panStartRef.current;
+    if (isPanning && panStart && panStart.pointerId === e.pointerId) {
+      const currScale = sanitizeCamera(cameraRef.current).pxPerMeter;
+      const dxWorld = (ptr.x - panStart.sx) / currScale;
+      const dyWorld = (ptr.y - panStart.sy) / currScale;
+      const nextCx = panStart.cx - dxWorld;
+      const nextCy = panStart.cy - dyWorld;
+      if (Number.isFinite(nextCx) && Number.isFinite(nextCy)) {
+        setCamera((prev) =>
+          sanitizeCamera({ ...prev, centerX: nextCx, centerY: nextCy }, prev),
+        );
+      }
     }
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (draggingVertexIdx !== null) {
-      setDraggingVertexIdx(null);
+    activePointersRef.current.delete(e.pointerId);
+
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignorar si el puntero ya no está capturado
     }
-    if (draggingObstacleId !== null) {
-      setDraggingObstacleId(null);
+
+    // Transición limpia de 2 dedos -> 1 dedo: reiniciar base de pan en el puntero restante
+    if (activePointersRef.current.size === 1) {
+      pinchStartRef.current = null;
+      const [remId, remPtr] = Array.from(activePointersRef.current.entries())[0];
+      const currCam = sanitizeCamera(cameraRef.current);
+      panStartRef.current = {
+        pointerId: remId,
+        sx: remPtr.x,
+        sy: remPtr.y,
+        cx: currCam.centerX,
+        cy: currCam.centerY,
+      };
+      setIsPanning(true);
+      return;
     }
-    if (draggingPlantKey !== null) {
-      setDraggingPlantKey(null);
-      plantDragOriginRef.current = null;
-    }
-    if (isPanning) {
-      setIsPanning(false);
-      panStartRef.current = null;
-    }
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+
+    if (activePointersRef.current.size === 0) {
+      pinchStartRef.current = null;
+      if (draggingVertexIdx !== null) {
+        setDraggingVertexIdx(null);
+      }
+      if (draggingObstacleId !== null) {
+        setDraggingObstacleId(null);
+      }
+      if (draggingPlantKey !== null) {
+        setDraggingPlantKey(null);
+        plantDragOriginRef.current = null;
+      }
+      if (isPanning || panStartRef.current) {
+        setIsPanning(false);
+        panStartRef.current = null;
+      }
     }
   };
 
@@ -359,7 +651,11 @@ export function PlotCanvas2D({
     onSelectVertex(idx);
     onSelectPlant(null);
     setDraggingVertexIdx(idx);
-    svgRef.current?.setPointerCapture(e.pointerId);
+    try {
+      svgRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignorar
+    }
   };
 
   const handlePlantPointerDown = (plant: PlantNode, e: React.PointerEvent<SVGGElement>) => {
@@ -368,24 +664,45 @@ export function PlotCanvas2D({
     onSelectPlant(plant.slotKey);
     onSelectVertex(null);
     setDraggingPlantKey(plant.slotKey);
-    plantDragOriginRef.current = { sx: ptr.x, sy: ptr.y, moved: false };
-    svgRef.current?.setPointerCapture(e.pointerId);
+    if (ptr) {
+      plantDragOriginRef.current = { sx: ptr.x, sy: ptr.y, moved: false };
+    }
+    try {
+      svgRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignorar
+    }
   };
 
   const gridLines = useMemo(() => {
     const topLeft = screenToWorld(0, 0);
-    const bottomRight = screenToWorld(size.width, size.height);
+    const bottomRight = screenToWorld(safeSize.width, safeSize.height);
+    if (
+      !Number.isFinite(topLeft.x) ||
+      !Number.isFinite(topLeft.y) ||
+      !Number.isFinite(bottomRight.x) ||
+      !Number.isFinite(bottomRight.y)
+    ) {
+      return { xs: [] as number[], ys: [] as number[] };
+    }
     const minX = Math.floor(topLeft.x) - 1;
     const maxX = Math.ceil(bottomRight.x) + 1;
     const minY = Math.floor(topLeft.y) - 1;
     const maxY = Math.ceil(bottomRight.y) + 1;
 
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    const stepX = spanX > 220 ? 5 : 1;
+    const stepY = spanY > 220 ? 5 : 1;
+    const startX = stepX > 1 ? Math.floor(minX / stepX) * stepX : minX;
+    const startY = stepY > 1 ? Math.floor(minY / stepY) * stepY : minY;
+
     const xs: number[] = [];
     const ys: number[] = [];
-    for (let x = minX; x <= maxX; x++) xs.push(x);
-    for (let y = minY; y <= maxY; y++) ys.push(y);
+    for (let x = startX; x <= maxX && xs.length < 260; x += stepX) xs.push(x);
+    for (let y = startY; y <= maxY && ys.length < 260; y += stepY) ys.push(y);
     return { xs, ys };
-  }, [screenToWorld, size.height, size.width]);
+  }, [safeSize.height, safeSize.width, screenToWorld]);
 
   const screenPoints = useMemo(
     () => vertices.map((v) => worldToScreen(v.pos)),
@@ -423,8 +740,8 @@ export function PlotCanvas2D({
   );
   const downhillRotationDeg = (Math.atan2(downhillVec.y, downhillVec.x) * 180) / Math.PI + 90;
 
-  const scaleBarMeters = chooseScaleBarMeters(camera.pxPerMeter);
-  const scaleBarPx = scaleBarMeters * camera.pxPerMeter;
+  const scaleBarMeters = chooseScaleBarMeters(safeCamera.pxPerMeter);
+  const scaleBarPx = Math.max(24, Math.min(220, scaleBarMeters * safeCamera.pxPerMeter));
 
   const p4DeltaFromRaw = useMemo(() => {
     if (vertices.length !== 4 || rawGpsLocalPoints.length !== 4) return 0;
@@ -447,23 +764,29 @@ export function PlotCanvas2D({
   const unsafePostSet = useMemo(() => new Set(unsafePostIds ?? []), [unsafePostIds]);
 
   const isClockwise = metrics.signedArea >= 0;
-  const canopyRadiusPx = plantingLayout.config.canopyRadiusM * camera.pxPerMeter;
+  const canopyRadiusPx = plantingLayout.config.canopyRadiusM * safeCamera.pxPerMeter;
+  const safeViewBox = `0 0 ${safeSize.width} ${safeSize.height}`;
 
   return (
     <div
       ref={containerRef}
-      className="relative h-full w-full overflow-hidden bg-[#f7faf7] select-none"
+      style={{ touchAction: 'none' }}
+      className="relative h-full w-full overflow-hidden bg-[#f7faf7] touch-none select-none"
     >
       <svg
         ref={svgRef}
-        width={size.width}
-        height={size.height}
+        width={safeSize.width}
+        height={safeSize.height}
+        viewBox={safeViewBox}
+        style={{ touchAction: 'none' }}
         onWheel={handleWheel}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerUp}
+        onLostPointerCapture={handleCanvasPointerUp}
         onPointerLeave={() => setHoverWorld(null)}
-        className={`block h-full w-full touch-none ${
+        className={`block h-full w-full touch-none select-none ${
           draggingVertexIdx !== null || draggingPlantKey !== null
             ? 'cursor-grabbing'
             : isPanning
@@ -542,7 +865,7 @@ export function PlotCanvas2D({
               const sx = worldToScreen({ x, y: 0 }).x;
               const isMajor = x % 5 === 0;
               const isAxis = x === 0;
-              if (!isMajor && camera.pxPerMeter < 10) return null;
+              if (!isMajor && safeCamera.pxPerMeter < 10) return null;
               return (
                 <line
                   key={`gx-${x}`}
@@ -560,7 +883,7 @@ export function PlotCanvas2D({
               const sy = worldToScreen({ x: 0, y }).y;
               const isMajor = y % 5 === 0;
               const isAxis = y === 0;
-              if (!isMajor && camera.pxPerMeter < 10) return null;
+              if (!isMajor && safeCamera.pxPerMeter < 10) return null;
               return (
                 <line
                   key={`gy-${y}`}
@@ -755,7 +1078,7 @@ export function PlotCanvas2D({
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
-                  {showLabel && camera.pxPerMeter >= 12 && (
+                  {showLabel && safeCamera.pxPerMeter >= 12 && (
                     <g transform={`translate(${lbl.x.toFixed(1)}, ${lbl.y.toFixed(1)})`}>
                       <rect
                         x={-21}
@@ -977,7 +1300,7 @@ export function PlotCanvas2D({
                       strokeWidth={isDanger ? 2.1 : 1.7}
                       strokeDasharray="3 2"
                     />
-                    {camera.pxPerMeter >= 18 && (
+                    {safeCamera.pxPerMeter >= 18 && (
                       <g transform={`translate(${mx}, ${my})`}>
                         <rect
                           x={-19}
@@ -1152,7 +1475,7 @@ export function PlotCanvas2D({
                   )}
 
                   {/* Código numerado (M-01, M-02... / G-01...) */}
-                  {camera.pxPerMeter >= 14 && (
+                  {safeCamera.pxPerMeter >= 14 && (
                     <g
                       transform={`translate(${sp.x}, ${sp.y + 13})`}
                       className="pointer-events-none"
@@ -1386,7 +1709,7 @@ export function PlotCanvas2D({
                       strokeWidth={isCritical ? 3.2 : sp.kind === 'perimeter_cable' ? 1.8 : 1.5}
                       strokeOpacity={isCritical ? 0.95 : 0.72}
                     />
-                    {isCritical && camera.pxPerMeter >= 15 && (
+                    {isCritical && safeCamera.pxPerMeter >= 15 && (
                       <g transform={`translate(${mx}, ${my - 9})`}>
                         <rect
                           x={-30}
@@ -1491,7 +1814,7 @@ export function PlotCanvas2D({
                       />
                     </g>
                   )}
-                  {camera.pxPerMeter >= 18 && post.role !== 'corner' && (
+                  {safeCamera.pxPerMeter >= 18 && post.role !== 'corner' && (
                     <text
                       x={sp.x}
                       y={sp.y - sizePx * 0.5 - 3}
@@ -1513,7 +1836,7 @@ export function PlotCanvas2D({
           <g>
             {obstacles.map((obs) => {
               const sp = worldToScreen(obs.pos);
-              const rPx = obs.radiusM * camera.pxPerMeter;
+              const rPx = obs.radiusM * safeCamera.pxPerMeter;
               const style =
                 obs.kind === 'tree'
                   ? { fill: 'rgba(21, 128, 61, 0.22)', stroke: '#166534', badge: '#166534' }
@@ -1527,7 +1850,11 @@ export function PlotCanvas2D({
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     setDraggingObstacleId(obs.id);
-                    svgRef.current?.setPointerCapture(e.pointerId);
+                    try {
+                      svgRef.current?.setPointerCapture(e.pointerId);
+                    } catch {
+                      // Ignorar
+                    }
                   }}
                   className="cursor-grab active:cursor-grabbing"
                 >
@@ -2131,25 +2458,35 @@ export function PlotCanvas2D({
           </div>
         </div>
 
-        {/* Controles de Zoom y Ajuste de vista */}
-        <div className="ui-floating pointer-events-auto flex shrink-0 items-center gap-1 rounded-md p-1">
+        {/* Controles de Zoom y botón flotante siempre visible "Centrar plano" */}
+        <div className="ui-floating pointer-events-auto z-20 flex shrink-0 items-center gap-1 rounded-md p-1 shadow-sm">
           <button
             type="button"
             onClick={() =>
-              setCamera((prev) => ({ ...prev, pxPerMeter: Math.min(110, prev.pxPerMeter * 1.2) }))
+              setCamera((prev) =>
+                sanitizeCamera(
+                  { ...prev, pxPerMeter: sanitizeCamera(prev).pxPerMeter * 1.2 },
+                  prev,
+                ),
+              )
             }
             title="Acercar"
-            className="rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+            className="min-h-[34px] rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
           >
             <Plus className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={() =>
-              setCamera((prev) => ({ ...prev, pxPerMeter: Math.max(8, prev.pxPerMeter / 1.2) }))
+              setCamera((prev) =>
+                sanitizeCamera(
+                  { ...prev, pxPerMeter: sanitizeCamera(prev).pxPerMeter / 1.2 },
+                  prev,
+                ),
+              )
             }
             title="Alejar"
-            className="rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+            className="min-h-[34px] rounded-md p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
           >
             <Minus className="h-4 w-4" />
           </button>
@@ -2157,11 +2494,11 @@ export function PlotCanvas2D({
           <button
             type="button"
             onClick={() => fitToView()}
-            title="Ajustar plano a la vista"
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100"
+            title="Restablecer zoom y encuadre completo del lote"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#1E5631] px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-[#164225]"
           >
-            <Maximize2 className="h-3.5 w-3.5" />
-            <span>Centrar</span>
+            <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+            <span>Centrar plano</span>
           </button>
         </div>
       </div>
