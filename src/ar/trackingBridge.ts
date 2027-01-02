@@ -6,7 +6,12 @@
 import type { Vec3 } from './arMath';
 import { checkNativeArCoreAvailability } from './nativeArCore';
 
-export type ArTrackingBackend = 'arcore-native' | 'webxr' | 'sensors-gps' | 'simulator';
+export type ArTrackingBackend =
+  | 'arcore-native'
+  | 'webxr'
+  | 'aruco-optical'
+  | 'sensors-gps'
+  | 'simulator';
 
 export type ArTrackingQuality = 'good' | 'limited' | 'lost';
 
@@ -55,6 +60,8 @@ export function getTrackingBackendStatusLabel(backend: ArTrackingBackend): strin
       return 'Tracking 6DoF (ARCore Nativo · Anclado al suelo)';
     case 'webxr':
       return 'Tracking 6DoF (WebXR ARCore · Hit-Test)';
+    case 'aruco-optical':
+      return 'Tracking 6DoF Óptico (Hojas P1 / P2 ArUco)';
     case 'sensors-gps':
       return 'Caminata por Pasos (PDR · Podómetro + Brújula)';
     case 'simulator':

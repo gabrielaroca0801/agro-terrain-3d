@@ -15,6 +15,7 @@ import {
   Construction,
   Copy,
   Crosshair,
+  Download,
   FlipHorizontal2,
   Footprints,
   Layers,
@@ -26,6 +27,7 @@ import {
   Mountain,
   Navigation,
   Plus,
+  QrCode,
   RefreshCw,
   Ruler,
   Smartphone,
@@ -38,10 +40,12 @@ import {
 } from 'lucide-react';
 import {
   ArStakingEngine,
+  ArucoOpticalTracker,
   GpsDriftFilter,
   PdrTracker,
   buildPolygonFromCapturedCorners,
   checkNativeArCoreAvailability,
+  clampArucoMarkerSizeCm,
   clampCameraHeightMeters,
   clampStepLengthMeters,
   computeAnchorFromTwoPoints,
@@ -49,16 +53,19 @@ import {
   computeGpsAutoAnchor,
   computeSlopePercentFromPitch,
   estimateGroundDistanceFromPitch,
+  exportArucoSheetsPdf,
   flipAnchorMirrorSide,
   formatArDistance,
   getTrackingBackendStatusLabel,
   launchNativeArCoreSession,
+  loadArucoMarkerSizeCm,
   loadCameraHeightMeters,
   loadStepLengthMeters,
   localToArWorld,
   projectCornerFromBearingAndDistance,
   reanchorAtKnownTarget,
   requestMotionSensorPermission,
+  saveArucoMarkerSizeCm,
   saveCameraHeightMeters,
   saveStepLengthMeters,
   summarizeFieldProgress,
@@ -70,10 +77,14 @@ import {
   type ArTargetFilter,
   type ArTargetPoint,
   type ArWireSegment,
+  type ArucoDetectedMarkerOverlay,
+  type ArucoKnownMarkerAnchor,
+  type ArucoOpticalState,
   type CapturedCorner,
   type FieldProgressMap,
   type FieldWorkStatus,
   type GpsAutoAnchorResult,
+  type QuaternionLike,
   type Vec3,
 } from '../ar';
 import {
@@ -188,6 +199,18 @@ export function ArFieldView({
   const [pdrPos, setPdrPos] = useState<{ x: number; z: number }>({ x: 0, z: 0 });
   const [pdrAnchorOrigin, setPdrAnchorOrigin] = useState<{ x: number; z: number }>({ x: 0, z: 0 });
 
+  // Modo Óptico 6DoF ArUco (Hojas impresas P1 / P2 / P3 / P4)
+  const [arucoMarkerSizeCm, setArucoMarkerSizeCm] = useState<number>(() =>
+    loadArucoMarkerSizeCm(),
+  );
+  const [arucoIncludeP3P4, setArucoIncludeP3P4] = useState<boolean>(false);
+  const [arucoPdfBusy, setArucoPdfBusy] = useState<boolean>(false);
+  const [arucoOpticalState, setArucoOpticalState] = useState<ArucoOpticalState>('searching');
+  const [arucoActiveAnchorCode, setArucoActiveAnchorCode] = useState<string | null>(null);
+  const [arucoBaselineAligned, setArucoBaselineAligned] = useState<boolean>(false);
+  const [arucoMeasuredP1P2M, setArucoMeasuredP1P2M] = useState<number | null>(null);
+  const [arucoVisibleCount, setArucoVisibleCount] = useState<number>(0);
+
   // GPS congelado por defecto (gpsAutoFollow = false) para eliminar saltos de ±5 m
   const [gpsAutoFollow, setGpsAutoFollow] = useState<boolean>(false);
   // Selector rápido 1 toque para "Estoy aquí (Re-anclar)" en Modo Caminar
@@ -241,13 +264,25 @@ export function ArFieldView({
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const domOverlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const arucoOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const arucoCaptureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<ArStakingEngine | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const pdrTrackerRef = useRef<PdrTracker>(
     new PdrTracker({ stepLengthMeters: loadStepLengthMeters() }),
   );
+  const arucoTrackerRef = useRef<ArucoOpticalTracker>(
+    new ArucoOpticalTracker({ markerSizeCm: loadArucoMarkerSizeCm() }),
+  );
+  const arucoLastUiSyncMsRef = useRef<number>(0);
+  const arucoLastUiStateRef = useRef<ArucoOpticalState>('searching');
+  const arucoLastUiAnchorRef = useRef<string | null>(null);
   const pdrPosRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
   const pdrAnchorOriginRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
+  const lastValidHorizontalForwardRef = useRef<{ dirX: number; dirZ: number }>({
+    dirX: 0,
+    dirZ: -1,
+  });
   const activeModeRef = useRef<ArEngineMode | null>(activeMode);
   activeModeRef.current = activeMode;
   const stepLengthRef = useRef<number>(stepLengthMeters);
@@ -306,7 +341,9 @@ export function ArFieldView({
 
   // Garantizar transparencia estricta en html/body cuando la cámara AR está activa
   useEffect(() => {
-    if (activeMode !== 'webxr' && activeMode !== 'camera-sensors') return;
+    if (activeMode !== 'webxr' && activeMode !== 'camera-sensors' && activeMode !== 'aruco-optical') {
+      return;
+    }
     const prevBodyBg = document.body.style.backgroundColor;
     const prevHtmlBg = document.documentElement.style.backgroundColor;
     document.body.style.backgroundColor = 'transparent';
@@ -350,6 +387,15 @@ export function ArFieldView({
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
+    }
+    if (arucoOverlayCanvasRef.current) {
+      const ctx = arucoOverlayCanvasRef.current.getContext('2d');
+      ctx?.clearRect(
+        0,
+        0,
+        arucoOverlayCanvasRef.current.width,
+        arucoOverlayCanvasRef.current.height,
+      );
     }
     if (engineRef.current) {
       await engineRef.current.stopSession();
@@ -531,6 +577,209 @@ export function ArFieldView({
     pdrTrackerRef.current.setStepLengthMeters(saved);
   }, []);
 
+  // Sincronizar tamaño físico del marcador ArUco impreso (cm) + localStorage
+  const handleChangeArucoMarkerSizeCm = useCallback((nextCm: number) => {
+    const saved = saveArucoMarkerSizeCm(nextCm);
+    setArucoMarkerSizeCm(saved);
+    arucoTrackerRef.current.setMarkerSizeCm(saved);
+  }, []);
+
+  // Descargar/compartir PDF imprimible de Hojas ArUco (P1/P2 o P1–P4)
+  const handleDownloadArucoPdf = useCallback(async () => {
+    if (arucoPdfBusy) return;
+    setArucoPdfBusy(true);
+    try {
+      const res = await exportArucoSheetsPdf({
+        includeP3P4: arucoIncludeP3P4,
+        markerSizeCm: arucoMarkerSizeCm,
+        plotName,
+      });
+      pushLogStep(`PDF ArUco exportado: ${res.filename} (${res.mode})`);
+      flashToast(
+        res.mode === 'native-share'
+          ? `Hojas ArUco listas para compartir/imprimir (${res.filename}).`
+          : `Descargando ${res.filename} (imprimir al 100%, sin ajustar).`,
+      );
+    } catch (err) {
+      const exact = formatErrorExact(err);
+      setDiagError(exact);
+      flashToast(`Error generando PDF ArUco: ${exact}`);
+    } finally {
+      setArucoPdfBusy(false);
+    }
+  }, [arucoIncludeP3P4, arucoMarkerSizeCm, arucoPdfBusy, flashToast, plotName, pushLogStep]);
+
+  // Sincronizar anclas ArUco conocidas (ID 0 = P1, ID 1 = P2, ID 2 = P3, ID 3 = P4)
+  const arucoKnownAnchors = useMemo<ArucoKnownMarkerAnchor[]>(() => {
+    return perimeter.slice(0, 4).map((v, idx) => ({
+      id: idx,
+      code: v.id || `P${idx + 1}`,
+      localX: v.localX,
+      localZ: v.localZ,
+      terrainY: v.terrainY,
+    }));
+  }, [perimeter]);
+
+  useEffect(() => {
+    arucoTrackerRef.current.setKnownAnchors(arucoKnownAnchors, {
+      mirrorSide,
+      followTerrainElevation,
+    });
+  }, [arucoKnownAnchors, followTerrainElevation, mirrorSide]);
+
+  // Dibujar overlay 2D ligero con borde verde y distancia real sobre cada marcador detectado
+  const drawArucoOverlayMarkers = useCallback(
+    (markers: ArucoDetectedMarkerOverlay[], videoW: number, videoH: number) => {
+      const canvas = arucoOverlayCanvasRef.current;
+      if (!canvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.max(1, Math.round(canvas.clientWidth * dpr));
+      const targetH = Math.max(1, Math.round(canvas.clientHeight * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, targetW, targetH);
+      if (markers.length === 0 || videoW <= 0 || videoH <= 0) return;
+
+      // Mapeo exacto para `<video className="object-cover">`
+      const scale = Math.max(targetW / videoW, targetH / videoH);
+      const drawW = videoW * scale;
+      const drawH = videoH * scale;
+      const offsetX = (targetW - drawW) * 0.5;
+      const offsetY = (targetH - drawH) * 0.5;
+
+      const mapPt = (nx: number, ny: number) => ({
+        x: offsetX + nx * drawW,
+        y: offsetY + ny * drawH,
+      });
+
+      for (const m of markers) {
+        const pts = m.cornersNorm.map((c) => mapPt(c.x, c.y));
+        const strokeColor = m.isKnownAnchor ? '#22c55e' : '#facc15';
+
+        ctx.save();
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = Math.max(2.5, 3 * dpr);
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        ctx.lineTo(pts[1].x, pts[1].y);
+        ctx.lineTo(pts[2].x, pts[2].y);
+        ctx.lineTo(pts[3].x, pts[3].y);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Puntos de esquina (esquina 0 en cian indica orientación superior izquierda)
+        for (let i = 0; i < pts.length; i++) {
+          ctx.fillStyle = i === 0 ? '#38bdf8' : strokeColor;
+          ctx.beginPath();
+          ctx.arc(pts[i].x, pts[i].y, 3.5 * dpr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Etiqueta legible (ej. "P1 · 2.4 m") encima del centro superior del marcador
+        const topMidX = (pts[0].x + pts[1].x) * 0.5;
+        const topMidY = Math.min(pts[0].y, pts[1].y) - 10 * dpr;
+        const label = `${m.code} · ${m.distanceMeters.toFixed(1)} m`;
+        ctx.font = `700 ${Math.round(12 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        const textW = ctx.measureText(label).width;
+        const padX = 7 * dpr;
+        const boxH = 20 * dpr;
+        const boxX = topMidX - textW * 0.5 - padX;
+        const boxY = Math.max(6 * dpr, topMidY - boxH);
+
+        ctx.fillStyle = 'rgba(17, 19, 18, 0.88)';
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, textW + padX * 2, boxH, 5 * dpr);
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, 1.4 * dpr);
+        ctx.strokeStyle = strokeColor;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ecfdf5';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, topMidX, boxY + boxH * 0.5);
+        ctx.restore();
+      }
+    },
+    [],
+  );
+
+  // Proveedor estable 6DoF óptico (captura 480×360 a ~18 Hz sin bloquear los 60 FPS de Three.js)
+  const readArucoOpticalPose = useCallback(
+    (nowMs: number, gyroQuat: QuaternionLike | null) => {
+      const video = videoRef.current;
+      const tracker = arucoTrackerRef.current;
+
+      if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+        const fallback = tracker.updateGyroHold(gyroQuat);
+        return {
+          locked: fallback.state !== 'searching',
+          state: fallback.state,
+          position: fallback.cameraPosition,
+          quaternion: fallback.cameraQuaternion,
+        };
+      }
+
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const targetW = Math.min(480, vw);
+      const targetH = Math.max(180, Math.round((targetW * vh) / vw));
+
+      if (!arucoCaptureCanvasRef.current) {
+        arucoCaptureCanvasRef.current = document.createElement('canvas');
+      }
+      const capCanvas = arucoCaptureCanvasRef.current;
+      if (capCanvas.width !== targetW || capCanvas.height !== targetH) {
+        capCanvas.width = targetW;
+        capCanvas.height = targetH;
+      }
+
+      const capCtx = capCanvas.getContext('2d', { willReadFrequently: true });
+      if (!capCtx) {
+        const fallback = tracker.updateGyroHold(gyroQuat);
+        return {
+          locked: fallback.state !== 'searching',
+          state: fallback.state,
+          position: fallback.cameraPosition,
+          quaternion: fallback.cameraQuaternion,
+        };
+      }
+
+      capCtx.drawImage(video, 0, 0, targetW, targetH);
+      const imageData = capCtx.getImageData(0, 0, targetW, targetH);
+      const out = tracker.processImageFrame(imageData, nowMs, { gyroQuat });
+
+      drawArucoOverlayMarkers(out.overlayMarkers, vw, vh);
+
+      const stateChanged =
+        out.state !== arucoLastUiStateRef.current ||
+        out.activeAnchorCode !== arucoLastUiAnchorRef.current;
+      if (stateChanged || nowMs - arucoLastUiSyncMsRef.current >= 180) {
+        arucoLastUiSyncMsRef.current = nowMs;
+        arucoLastUiStateRef.current = out.state;
+        arucoLastUiAnchorRef.current = out.activeAnchorCode;
+        setArucoOpticalState(out.state);
+        setArucoActiveAnchorCode(out.activeAnchorCode);
+        setArucoBaselineAligned(out.baselineAlignedWithP2);
+        setArucoMeasuredP1P2M(out.measuredP1P2Meters);
+        setArucoVisibleCount(out.visibleMarkerIds.length);
+      }
+
+      return {
+        locked: out.state !== 'searching',
+        state: out.state,
+        position: out.cameraPosition,
+        quaternion: out.cameraQuaternion,
+      };
+    },
+    [drawArucoOverlayMarkers],
+  );
+
   // Opciones de re-anclaje / punto inicial: vértices (P1, P2...) + postes estructurales (P-01...)
   const reanchorOptions = useMemo(() => {
     const list: Array<{
@@ -611,17 +860,32 @@ export function ArFieldView({
     };
   }, []);
 
-  // Garantizar conexión del proveedor PDR a 60 FPS en modo `camera-sensors` (respaldo ante cambios de UI)
+  // Garantizar conexión del proveedor PDR / Óptico a 60 FPS (respaldo ante cambios de UI)
   useEffect(() => {
-    if (activeMode !== 'camera-sensors' || !engineRef.current) return;
-    engineRef.current.setSensorPositionProvider(readPdrSensorPosition);
-  }, [activeMode, arUiMode, readPdrSensorPosition]);
+    if (!engineRef.current) return;
+    if (activeMode === 'camera-sensors') {
+      engineRef.current.setSensorPositionProvider(readPdrSensorPosition);
+    } else if (activeMode === 'aruco-optical') {
+      engineRef.current.setOpticalPoseProvider(readArucoOpticalPose);
+    }
+  }, [activeMode, arUiMode, readArucoOpticalPose, readPdrSensorPosition]);
 
   // Activar podómetro PDR (`DeviceMotionEvent`) SOLO en Modo Caminar 🔒
   useEffect(() => {
     if (activeMode !== 'camera-sensors' || arUiMode !== 'walk') return;
     const detach = pdrTrackerRef.current.attachWindowListener(
-      () => engineRef.current?.getCameraForwardXZ() ?? { dirX: 0, dirZ: -1 },
+      () => {
+        const dir =
+          engineRef.current?.getCameraForwardXZ() ?? lastValidHorizontalForwardRef.current;
+        if (
+          Number.isFinite(dir.dirX) &&
+          Number.isFinite(dir.dirZ) &&
+          Math.hypot(dir.dirX, dir.dirZ) > 1e-4
+        ) {
+          lastValidHorizontalForwardRef.current = dir;
+        }
+        return lastValidHorizontalForwardRef.current;
+      },
       (st) => {
         pdrPosRef.current = { x: st.x, z: st.z };
         setPdrStepsCount(st.stepsCount);
@@ -986,6 +1250,109 @@ export function ArFieldView({
     engine.setSensorPositionProvider(readPdrSensorPosition);
     pushCurrentSceneData(engine, sensorAnchor);
     engine.startCameraSensorsMode({ x: 0, y: cameraHeightMeters, z: 0 });
+  };
+
+  // MODO 2B: Cámara AR Óptica 6DoF (Hojas Impresas ArUco P1 / P2) — 100% offline sin ARCore
+  const handleLaunchArucoOptical = async () => {
+    setDiagError(null);
+    setCalError(null);
+    setDiagSteps(['Iniciando Cámara AR Óptica 6DoF (ArUco P1/P2)...']);
+    if (engineRef.current || mediaStreamRef.current) {
+      await stopAllHardware();
+    }
+
+    try {
+      const DevOrient = window.DeviceOrientationEvent as unknown as {
+        requestPermission?: () => Promise<'granted' | 'denied'>;
+      };
+      if (DevOrient && typeof DevOrient.requestPermission === 'function') {
+        pushLogStep('Permiso DeviceOrientation (iOS)...');
+        await DevOrient.requestPermission();
+      }
+    } catch (permErr) {
+      pushLogStep(`Aviso sensores iOS: ${formatErrorExact(permErr)}`);
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const msg = 'NotSupportedError: getUserMedia no disponible (requiere HTTPS).';
+      setDiagError(msg);
+      pushLogStep(`ERROR: ${msg}`);
+      return;
+    }
+
+    let stream: MediaStream;
+    try {
+      pushLogStep('getUserMedia(environment 1280×720)...');
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    } catch {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } catch (camErr) {
+        const exact = formatErrorExact(camErr);
+        setDiagError(exact);
+        pushLogStep(`ERROR: ${exact}`);
+        return;
+      }
+    }
+
+    mediaStreamRef.current = stream;
+
+    const opticalAnchor = computeAnchorFromTwoPoints(
+      { x: 0, y: 0, z: 0 },
+      { x: 10, y: 0, z: 0 },
+      false,
+      plannedBaselineM,
+    );
+
+    arucoTrackerRef.current.setMarkerSizeCm(arucoMarkerSizeCm);
+    arucoTrackerRef.current.setKnownAnchors(arucoKnownAnchors, {
+      mirrorSide: false,
+      followTerrainElevation: true,
+    });
+    arucoTrackerRef.current.reset();
+    arucoLastUiStateRef.current = 'searching';
+    arucoLastUiAnchorRef.current = null;
+    setArucoOpticalState('searching');
+    setArucoActiveAnchorCode(null);
+    setArucoBaselineAligned(false);
+    setArucoMeasuredP1P2M(null);
+    setArucoVisibleCount(0);
+    setMirrorSide(false);
+    setFollowTerrainElevation(true);
+    setAnchor(opticalAnchor);
+    setStep('active');
+    setArUiMode('setup');
+    setActiveMode('aruco-optical');
+
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream;
+      try {
+        await videoRef.current.play();
+        pushLogStep('Video cámara trasera activo (ArUco 6DoF)');
+      } catch (playErr) {
+        pushLogStep(`Aviso video.play: ${formatErrorExact(playErr)}`);
+      }
+    }
+
+    const engine = ensureEngine();
+    if (!engine) {
+      setDiagError('Error: No se pudo montar el canvas Three.js sobre el video.');
+      await stopAllHardware();
+      setActiveMode(null);
+      return;
+    }
+
+    engine.setCameraHeightMeters(cameraHeightMeters);
+    engine.setOpticalPoseProvider(readArucoOpticalPose);
+    pushCurrentSceneData(engine, opticalAnchor);
+    engine.startArucoOpticalMode({ x: 0, y: cameraHeightMeters, z: 0 });
   };
 
   // MODO 3: Simulador AR en 1ª persona (PC / celular sin cámara)
@@ -1481,13 +1848,19 @@ export function ArFieldView({
       pdrTrackerRef.current.setStepLengthMeters(stepLengthMeters);
       engineRef.current?.setSensorPositionProvider(readPdrSensorPosition);
       engineRef.current?.syncSensorPositionNow();
+    } else if (activeMode === 'aruco-optical') {
+      engineRef.current?.setOpticalPoseProvider(readArucoOpticalPose);
     }
     setFollowTerrainElevation(true);
     setUnlockArmed(false);
     setReanchorSheetOpen(false);
     setArUiMode('walk');
     navigator.vibrate?.(35);
-    flashToast('Diseño bloqueado. Caminata por pasos (PDR) activa.');
+    flashToast(
+      activeMode === 'aruco-optical'
+        ? 'Diseño bloqueado. Rastreo Óptico 6DoF (P1 / P2) activo.'
+        : 'Diseño bloqueado. Caminata por pasos (PDR) activa.',
+    );
   };
 
   const handleRequestUnlock = () => {
@@ -1515,8 +1888,19 @@ export function ArFieldView({
 
   const handleManualStepForward = () => {
     if (activeMode === 'camera-sensors') {
-      const dir = engineRef.current?.getCameraForwardXZ() ?? { dirX: 0, dirZ: -1 };
-      const st = pdrTrackerRef.current.stepManual(stepLengthRef.current, dir, performance.now());
+      const dir = engineRef.current?.getCameraForwardXZ() ?? lastValidHorizontalForwardRef.current;
+      if (
+        Number.isFinite(dir.dirX) &&
+        Number.isFinite(dir.dirZ) &&
+        Math.hypot(dir.dirX, dir.dirZ) > 1e-4
+      ) {
+        lastValidHorizontalForwardRef.current = dir;
+      }
+      const st = pdrTrackerRef.current.stepManual(
+        stepLengthRef.current,
+        lastValidHorizontalForwardRef.current,
+        performance.now(),
+      );
       pdrPosRef.current = { x: st.x, z: st.z };
       setPdrStepsCount(st.stepsCount);
       setPdrDistanceM(st.distanceWalkedMeters);
@@ -1588,14 +1972,14 @@ export function ArFieldView({
       className="relative h-full w-full overflow-hidden select-none"
       style={{ background: 'transparent' }}
     >
-      {/* Capa z-0: Video de cámara trasera en vivo (solo en Modo Cámara Live + Sensores) */}
+      {/* Capa z-0: Video de cámara trasera en vivo (Cámara PDR u Óptica 6DoF ArUco) */}
       <video
         ref={videoRef}
         playsInline
         muted
         autoPlay
         className={`absolute inset-0 z-0 h-full w-full object-cover ${
-          activeMode === 'camera-sensors' ? 'block' : 'hidden'
+          activeMode === 'camera-sensors' || activeMode === 'aruco-optical' ? 'block' : 'hidden'
         }`}
       />
 
@@ -1604,6 +1988,14 @@ export function ArFieldView({
         ref={canvasHostRef}
         className="absolute inset-0 z-10 h-full w-full"
         style={{ background: 'transparent' }}
+      />
+
+      {/* Capa z-[15]: Overlay 2D ligero de marcadores ArUco detectados (borde verde + distancia) */}
+      <canvas
+        ref={arucoOverlayCanvasRef}
+        className={`pointer-events-none absolute inset-0 z-[15] h-full w-full ${
+          activeMode === 'aruco-optical' ? 'block' : 'hidden'
+        }`}
       />
 
       {/* =================================================================== */}
@@ -1688,7 +2080,114 @@ export function ArFieldView({
               </div>
             )}
 
-            {/* Modos de Cámara AR: en dispositivos sin ARCore destaca directamente Caminata por Pasos (PDR) */}
+            {/* CTA Destacado Universal (Android/iOS/PC): Cámara AR Óptica 6DoF con Hojas ArUco P1/P2 */}
+            <div className="rounded-lg border border-[#3B8C57] bg-[#16281D] p-4">
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
+                      <span className="font-data text-[10.5px] font-semibold uppercase tracking-wide text-[#8CD3A4]">
+                        6DoF Óptico Real · Sin ARCore · 100% Offline
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm font-semibold text-white">
+                      Cámara AR Óptica 6DoF (Hojas P1 / P2 ArUco)
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#C7D6CC]">
+                      Imprime las hojas blancas P1 y P2 y colócalas en el terreno: al caminar adelante, atrás o de lado la escena 3D se ancla ópticamente con precisión de centímetros en cualquier celular o webcam.
+                    </p>
+                  </div>
+
+                  {/* Tamaño impreso (cm) + opción 4 páginas */}
+                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-[#3B8C57]/50 bg-[#111D16] px-2.5 py-1.5 text-[11px]">
+                    <label
+                      htmlFor="aruco-size-cm-entry"
+                      className="text-[#C7D6CC]"
+                    >
+                      Tamaño impreso (cm)
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleChangeArucoMarkerSizeCm(
+                            clampArucoMarkerSizeCm(arucoMarkerSizeCm - 0.5),
+                          )
+                        }
+                        aria-label="Reducir tamaño ArUco"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#3B8C57]/50 text-[#D6E8DC] hover:bg-[#1E5631]"
+                      >
+                        <Minus size={12} />
+                      </button>
+                      <input
+                        id="aruco-size-cm-entry"
+                        type="number"
+                        min={10}
+                        max={40}
+                        step={0.5}
+                        value={arucoMarkerSizeCm}
+                        onChange={(e) =>
+                          handleChangeArucoMarkerSizeCm(Number(e.target.value))
+                        }
+                        className="font-data w-14 rounded border border-[#3B8C57]/50 bg-[#181B19] px-1.5 py-1 text-center text-xs font-semibold text-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleChangeArucoMarkerSizeCm(
+                            clampArucoMarkerSizeCm(arucoMarkerSizeCm + 0.5),
+                          )
+                        }
+                        aria-label="Aumentar tamaño ArUco"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-[#3B8C57]/50 text-[#D6E8DC] hover:bg-[#1E5631]"
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleLaunchArucoOptical()}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md border border-[#4EA96D] bg-[#1E5631] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#164225]"
+                  >
+                    <QrCode size={16} strokeWidth={1.75} />
+                    <span>Cámara AR Óptica 6DoF (Hojas P1 / P2 ArUco)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={arucoPdfBusy}
+                    onClick={() => void handleDownloadArucoPdf()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-[#3B8C57] bg-[#1A2B20] px-3.5 py-2 text-xs font-semibold text-[#D6E8DC] transition hover:bg-[#22392A] disabled:opacity-60"
+                  >
+                    <Download size={15} strokeWidth={1.7} />
+                    <span>
+                      {arucoPdfBusy
+                        ? 'Generando PDF...'
+                        : arucoIncludeP3P4
+                          ? 'Descargar Hojas P1–P4 (PDF)'
+                          : 'Descargar Hojas P1 y P2 (PDF Imprimible)'}
+                    </span>
+                  </button>
+
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[#3B8C57]/40 bg-[#111D16] px-2.5 py-2 text-[11px] text-[#C7D6CC]">
+                    <input
+                      type="checkbox"
+                      checked={arucoIncludeP3P4}
+                      onChange={(e) => setArucoIncludeP3P4(e.target.checked)}
+                      className="accent-[#3B8C57]"
+                    />
+                    <span>Incluir P3 y P4 (4 págs.)</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Modos adicionales: Caminata por Pasos (PDR), WebXR y Simulador */}
             <div
               className={`grid grid-cols-1 gap-3 ${
                 caps.immersiveAr === 'yes' ? 'md:grid-cols-3' : 'md:grid-cols-2'
@@ -1697,28 +2196,20 @@ export function ArFieldView({
               <button
                 type="button"
                 onClick={() => void handleLaunchCameraSensors()}
-                className={`flex min-h-[124px] flex-col justify-between gap-2 rounded-lg border p-4 text-left transition ${
-                  caps.nativeArCore === 'yes'
-                    ? 'border-[#2C312D] bg-[#222623] text-[#ECEEEB] hover:border-[#3C423D]'
-                    : 'border-[#3B8C57] bg-[#1E5631] text-white hover:bg-[#164225]'
-                }`}
+                className="flex min-h-[124px] flex-col justify-between gap-2 rounded-lg border border-[#2C312D] bg-[#222623] p-4 text-left text-[#ECEEEB] transition hover:border-[#3C423D]"
               >
                 <div className="flex items-center justify-between">
                   <Video size={18} strokeWidth={1.65} />
                   <span className="font-data rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-semibold">
-                    PDR · Pasos + Brújula
+                    PDR · Respaldo sin hojas
                   </span>
                 </div>
                 <div>
                   <p className="text-sm font-semibold">
                     Iniciar Cámara AR (Caminata por Pasos)
                   </p>
-                  <p
-                    className={`mt-1 text-[11px] leading-snug ${
-                      caps.nativeArCore === 'yes' ? 'text-[#9CA39B]' : 'text-white/85'
-                    }`}
-                  >
-                    Podómetro + brújula con cámara trasera y clinómetro {cameraHeightMeters.toFixed(2)} m: los postes se quedan fijos en el terreno al caminar sin depender de ARCore ni saltos de GPS.
+                  <p className="mt-1 text-[11px] leading-snug text-[#9CA39B]">
+                    Podómetro + brújula con cámara trasera y clinómetro {cameraHeightMeters.toFixed(2)} m para caminar sin hojas impresas.
                   </p>
                 </div>
               </button>
@@ -1836,11 +2327,33 @@ export function ArFieldView({
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className={`pointer-events-auto max-w-[68vw] rounded-lg px-3 py-2 ${hudSurface}`}>
                   <div className="flex items-center gap-1.5">
-                    <span className="h-2 w-2 shrink-0 rounded-full bg-[#3B8C57]" />
-                    <span className="text-xs font-semibold">Modo Ajuste — Calibración de Campo</span>
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        activeMode === 'aruco-optical'
+                          ? arucoOpticalState === 'optical-locked'
+                            ? 'bg-[#22c55e]'
+                            : arucoOpticalState === 'gyro-hold'
+                              ? 'bg-[#f59e0b]'
+                              : 'bg-[#94a3b8]'
+                          : 'bg-[#3B8C57]'
+                      }`}
+                    />
+                    <span className="text-xs font-semibold">
+                      {activeMode === 'aruco-optical'
+                        ? arucoOpticalState === 'optical-locked'
+                          ? `6DoF Óptico · Anclado (${arucoActiveAnchorCode ?? 'P1 / P2'})`
+                          : arucoOpticalState === 'gyro-hold'
+                            ? 'Anclaje mantenido (Giroscopio) · Apunta a P1 o P2 para re-sincronizar'
+                            : '6DoF Óptico · Apunta a hoja P1 o P2'
+                        : 'Modo Ajuste — Calibración de Campo'}
+                    </span>
                   </div>
                   <p className={`mt-0.5 text-[10.5px] leading-tight ${hudSubText}`}>
-                    {getTrackingBackendStatusLabel(telemetry.trackingBackend)}
+                    {activeMode === 'aruco-optical'
+                      ? arucoBaselineAligned && arucoMeasuredP1P2M !== null
+                        ? `Eje P1→P2 alineado 1:1 (${arucoMeasuredP1P2M.toFixed(2)} m) · Marcador ${arucoMarkerSizeCm.toFixed(1)} cm`
+                        : `Marcador impreso ${arucoMarkerSizeCm.toFixed(1)} cm · Detectados: ${arucoVisibleCount}`
+                      : getTrackingBackendStatusLabel(telemetry.trackingBackend)}
                   </p>
                 </div>
 
@@ -1970,7 +2483,101 @@ export function ArFieldView({
                   {/* Contenido del panel según pestaña */}
                   {!setupDrawerCollapsed && (
                     <div className="max-h-[38dvh] space-y-2.5 overflow-y-auto p-3 text-xs">
-                      {setupTab === 'gps' ? (
+                      {activeMode === 'aruco-optical' ? (
+                        <div className="space-y-2.5">
+                          <div
+                            className={`rounded-md border px-2.5 py-2 text-[11px] font-medium ${
+                              arucoOpticalState === 'optical-locked'
+                                ? 'border-[#22c55e]/60 bg-[#14291d] text-[#86efac]'
+                                : arucoOpticalState === 'gyro-hold'
+                                  ? 'border-[#f59e0b]/60 bg-[#2b2113] text-[#fcd34d]'
+                                  : 'border-current/20 bg-black/20'
+                            }`}
+                          >
+                            {arucoOpticalState === 'optical-locked'
+                              ? `6DoF Óptico · Anclado (${arucoActiveAnchorCode ?? 'P1 / P2'})${
+                                  arucoBaselineAligned && arucoMeasuredP1P2M !== null
+                                    ? ` · Línea P1→P2: ${arucoMeasuredP1P2M.toFixed(2)} m`
+                                    : ''
+                                }`
+                              : arucoOpticalState === 'gyro-hold'
+                                ? 'Anclaje mantenido (Giroscopio) · Apunta a P1 o P2 para re-sincronizar'
+                                : 'Coloca la hoja P1 (ID 0) plana en el suelo con la flecha ↑ hacia P2 y apúntala con la cámara.'}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className={hudSubText}>Tamaño impreso (cm)</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleChangeArucoMarkerSizeCm(
+                                    clampArucoMarkerSizeCm(arucoMarkerSizeCm - 0.5),
+                                  )
+                                }
+                                className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                              >
+                                <Minus size={13} />
+                              </button>
+                              <span className="font-data w-14 text-center text-xs font-semibold">
+                                {arucoMarkerSizeCm.toFixed(1)} cm
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleChangeArucoMarkerSizeCm(
+                                    clampArucoMarkerSizeCm(arucoMarkerSizeCm + 0.5),
+                                  )
+                                }
+                                className="inline-flex h-8 w-8 items-center justify-center rounded border border-current/20"
+                              >
+                                <Plus size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={handleToggleMirror}
+                              className={`flex min-h-[36px] items-center justify-center gap-1 rounded-md border px-2 text-[11px] font-semibold ${
+                                mirrorSide
+                                  ? 'border-[#3B8C57] bg-[#1E5631] text-white'
+                                  : 'border-current/20'
+                              }`}
+                            >
+                              <FlipHorizontal2 size={13} />
+                              <span>Invertir lado</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                arucoTrackerRef.current.reset();
+                                setArucoOpticalState('searching');
+                                setArucoActiveAnchorCode(null);
+                                setArucoBaselineAligned(false);
+                                setArucoMeasuredP1P2M(null);
+                                flashToast('Escaneo óptico reiniciado. Apunta a P1 o P2.');
+                              }}
+                              className="flex min-h-[36px] items-center justify-center gap-1 rounded-md border border-current/20 px-2 text-[11px] font-semibold"
+                            >
+                              <RefreshCw size={13} />
+                              <span>Re-escanear</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={arucoPdfBusy}
+                              onClick={() => void handleDownloadArucoPdf()}
+                              className="flex min-h-[36px] items-center justify-center gap-1 rounded-md border border-[#3B8C57] bg-[#1A2B20] px-2 text-[11px] font-semibold text-[#8CD3A4]"
+                            >
+                              <Download size={13} />
+                              <span>PDF P1/P2</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : setupTab === 'gps' ? (
                         <>
                           {/* 1. Punto inicial: Estoy parado en P1 / P2 / Poste específico */}
                           <div className="space-y-1.5">
@@ -2566,20 +3173,45 @@ export function ArFieldView({
                           : 'Replanteo completado'}
                       </p>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-data text-[11px]">
-                        <span className="inline-flex items-center gap-1 font-semibold text-[#8CD3A4]">
-                          <Footprints size={12} strokeWidth={1.75} />
-                          <span>{pdrStepsCount} pasos</span>
-                          {pdrDistanceM > 0 && (
-                            <span className="opacity-75">({pdrDistanceM.toFixed(1)} m)</span>
-                          )}
-                        </span>
-                        {activeMode === 'camera-sensors' && (
+                        {activeMode === 'aruco-optical' ? (
                           <span
-                            className={`rounded border border-current/15 px-1.5 py-px text-[10px] font-semibold ${hudSubText}`}
-                            title={`Posición 3D: X ${pdrPos.x.toFixed(2)} m · Z ${pdrPos.z.toFixed(2)} m`}
+                            className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-px text-[10.5px] font-semibold ${
+                              arucoOpticalState === 'optical-locked'
+                                ? 'border-[#22c55e]/60 bg-[#14291d] text-[#86efac]'
+                                : 'border-[#f59e0b]/60 bg-[#2b2113] text-[#fcd34d]'
+                            }`}
                           >
-                            Δ: {pdrDisplacementM.toFixed(1)} m
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                arucoOpticalState === 'optical-locked'
+                                  ? 'bg-[#22c55e]'
+                                  : 'bg-[#f59e0b]'
+                              }`}
+                            />
+                            <span>
+                              {arucoOpticalState === 'optical-locked'
+                                ? `6DoF Óptico · Anclado (${arucoActiveAnchorCode ?? 'P1 / P2'})`
+                                : 'Anclaje mantenido (Giroscopio) · Apunta a P1 o P2 para re-sincronizar'}
+                            </span>
                           </span>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#8CD3A4]">
+                              <Footprints size={12} strokeWidth={1.75} />
+                              <span>{pdrStepsCount} pasos</span>
+                              {pdrDistanceM > 0 && (
+                                <span className="opacity-75">({pdrDistanceM.toFixed(1)} m)</span>
+                              )}
+                            </span>
+                            {activeMode === 'camera-sensors' && (
+                              <span
+                                className={`rounded border border-current/15 px-1.5 py-px text-[10px] font-semibold ${hudSubText}`}
+                                title={`Posición 3D: X ${pdrPos.x.toFixed(2)} m · Z ${pdrPos.z.toFixed(2)} m`}
+                              >
+                                Δ: {pdrDisplacementM.toFixed(1)} m
+                              </span>
+                            )}
+                          </>
                         )}
                         <span className={hudSubText}>
                           {progressSummary.done}/{progressSummary.total}
@@ -2750,41 +3382,69 @@ export function ArFieldView({
                   </div>
                 )}
 
-                {/* 3 CONTROLES ERGONÓMICOS: Re-anclar | +1 Paso | Marcar Listo */}
-                <div className="grid grid-cols-[1.2fr_0.85fr_1.15fr] gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setReanchorSheetOpen((v) => !v)}
-                    className={`flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
-                      reanchorSheetOpen
-                        ? 'border border-[#3B8C57] bg-[#1A2B20] text-[#8CD3A4]'
-                        : hudSurface
-                    }`}
-                  >
-                    <MapPin size={15} strokeWidth={1.75} className="shrink-0" />
-                    <span className="truncate">Estoy aquí (Re-anclar)</span>
-                  </button>
+                {/* CONTROLES ERGONÓMICOS EN MODO CAMINAR */}
+                {activeMode === 'aruco-optical' ? (
+                  <div className="grid grid-cols-[1fr_1.2fr] gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        arucoTrackerRef.current.reset({ keepBaselineAlignment: true });
+                        setArucoOpticalState('searching');
+                        setArucoActiveAnchorCode(null);
+                        flashToast('Apunta a la hoja P1 o P2 para re-sincronizar ópticamente.');
+                      }}
+                      className={`flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${hudSurface}`}
+                    >
+                      <QrCode size={15} strokeWidth={1.75} className="shrink-0 text-[#8CD3A4]" />
+                      <span className="truncate">Re-sincronizar P1 / P2</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={handleManualStepForward}
-                    title={`Avanzar manualmente ${stepLengthMeters.toFixed(2)} m en el rumbo actual`}
-                    className={`flex min-h-[52px] items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold transition ${hudSurface}`}
-                  >
-                    <Footprints size={15} strokeWidth={1.75} className="shrink-0 text-[#8CD3A4]" />
-                    <span>+1 Paso</span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={!nearest}
+                      onClick={handleMarkNearestDone}
+                      className="flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg border border-[#1E5631] bg-[#1E5631] px-3 text-xs font-semibold text-white transition hover:bg-[#164225] disabled:opacity-45"
+                    >
+                      <Check size={17} strokeWidth={2} className="shrink-0" />
+                      <span>Marcar Listo</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-[1.2fr_0.85fr_1.15fr] gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReanchorSheetOpen((v) => !v)}
+                      className={`flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition ${
+                        reanchorSheetOpen
+                          ? 'border border-[#3B8C57] bg-[#1A2B20] text-[#8CD3A4]'
+                          : hudSurface
+                      }`}
+                    >
+                      <MapPin size={15} strokeWidth={1.75} className="shrink-0" />
+                      <span className="truncate">Estoy aquí (Re-anclar)</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={!nearest}
-                    onClick={handleMarkNearestDone}
-                    className="flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg border border-[#1E5631] bg-[#1E5631] px-2.5 text-xs font-semibold text-white transition hover:bg-[#164225] disabled:opacity-45"
-                  >
-                    <Check size={17} strokeWidth={2} className="shrink-0" />
-                    <span>Marcar Listo</span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={handleManualStepForward}
+                      title={`Avanzar manualmente ${stepLengthMeters.toFixed(2)} m en el rumbo actual`}
+                      className={`flex min-h-[52px] items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold transition ${hudSurface}`}
+                    >
+                      <Footprints size={15} strokeWidth={1.75} className="shrink-0 text-[#8CD3A4]" />
+                      <span>+1 Paso</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!nearest}
+                      onClick={handleMarkNearestDone}
+                      className="flex min-h-[52px] items-center justify-center gap-1.5 rounded-lg border border-[#1E5631] bg-[#1E5631] px-2.5 text-xs font-semibold text-white transition hover:bg-[#164225] disabled:opacity-45"
+                    >
+                      <Check size={17} strokeWidth={2} className="shrink-0" />
+                      <span>Marcar Listo</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </>
           )}

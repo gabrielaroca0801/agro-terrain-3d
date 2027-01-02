@@ -133,6 +133,9 @@ export default defineConfig({
           ) {
             return 'vendor-pdf';
           }
+          if (norm.includes('/node_modules/js-aruco2/')) {
+            return 'vendor-aruco';
+          }
           if (norm.includes('/node_modules/@capacitor/')) {
             return 'vendor-capacitor';
           }

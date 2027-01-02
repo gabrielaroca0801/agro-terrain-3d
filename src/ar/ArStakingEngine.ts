@@ -26,9 +26,18 @@ import {
   type ArTrackingBackend,
   type ArTrackingPose,
   type ArTrackingQuality,
+  type QuaternionLike,
 } from './trackingBridge';
+import { resolveHorizontalForwardDirection } from './pdrTracker';
 
-export type ArEngineMode = 'webxr' | 'camera-sensors' | 'simulator';
+export type ArEngineMode = 'webxr' | 'camera-sensors' | 'aruco-optical' | 'simulator';
+
+export interface ArOpticalPoseSample {
+  locked: boolean;
+  state: 'searching' | 'optical-locked' | 'gyro-hold';
+  position: Vec3;
+  quaternion: QuaternionLike;
+}
 
 export interface ArWireSegment {
   fromX: number;
@@ -185,6 +194,10 @@ export class ArStakingEngine {
   private sensorPosProvider:
     | ((nowMs: number) => { x: number; z: number; terrainY?: number } | null)
     | null = null;
+  private opticalPoseProvider:
+    | ((nowMs: number, gyroQuat: QuaternionLike | null) => ArOpticalPoseSample | null)
+    | null = null;
+  private opticalLockState: 'searching' | 'optical-locked' | 'gyro-hold' = 'searching';
   private lastCamForwardXZ = { x: 0, z: -1 };
   private readonly forwardVecTmp = new THREE.Vector3();
   private hasDeviceOrientation = false;
@@ -460,6 +473,9 @@ export class ArStakingEngine {
     const session = await navigator.xr.requestSession('immersive-ar', sessionInit);
 
     this.mode = 'webxr';
+    this.layoutGroup.visible = true;
+    this.camera.fov = 68;
+    this.camera.updateProjectionMatrix();
     this.xrSession = session;
     this.onSessionEndCb = onEnded ?? null;
     this.loggedFirstLoopFrame = false;
@@ -520,6 +536,9 @@ export class ArStakingEngine {
     this.loggedFirstLoopFrame = false;
     this.simulatorEnvGroup.visible = false;
     this.reticleGroup.visible = false;
+    this.layoutGroup.visible = true;
+    this.camera.fov = 68;
+    this.camera.updateProjectionMatrix();
     this.scene.background = null;
     this.renderer.setClearColor(0x000000, 0);
 
@@ -552,6 +571,50 @@ export class ArStakingEngine {
     this.renderer.setAnimationLoop((time, xrFrame) => {
       this.renderFrame(time, xrFrame);
     });
+  }
+
+  /**
+   * MODO 2B: Cámara Live (<video> detrás) + Tracking Óptico 6DoF con Hojas ArUco (P1 / P2)
+   * + respaldo de giroscopio relativo (`gyro-hold`) al perder temporalmente el marcador.
+   */
+  public startArucoOpticalMode(
+    initialStandPos: Vec3 = { x: 0, y: DEFAULT_CAMERA_HEIGHT_M, z: 0 },
+  ): void {
+    this.mode = 'aruco-optical';
+    this.loggedFirstLoopFrame = false;
+    this.opticalLockState = 'searching';
+    this.simulatorEnvGroup.visible = false;
+    this.reticleGroup.visible = false;
+    this.layoutGroup.visible = false;
+    // FOV vertical 62° coherente con `estimateFocalLengthPx(..., 62)` en `arucoPoseEngine`
+    this.camera.fov = 62;
+    this.camera.updateProjectionMatrix();
+    this.scene.background = null;
+    this.renderer.setClearColor(0x000000, 0);
+
+    this.orientationFilter.reset();
+    this.sensorFloorY = initialStandPos.y - this.cameraHeightMeters;
+    this.sensorPos.set(initialStandPos.x, initialStandPos.y, initialStandPos.z);
+    this.camera.position.set(this.sensorPos.x, this.sensorPos.y, this.sensorPos.z);
+    this.hasDeviceOrientation = false;
+    this.lastCamForwardXZ = { x: 1, z: 0 };
+    this.lastTelemetryEmit = 0;
+
+    window.addEventListener('deviceorientation', this.boundDeviceOrientation, true);
+    this.callbacks.onLog?.('Cámara AR Óptica 6DoF (ArUco P1/P2) activa');
+
+    this.lastFrameTime = performance.now();
+    this.fpsLastSample = performance.now();
+    this.fpsFrames = 0;
+    this.renderer.setAnimationLoop((time, xrFrame) => {
+      this.renderFrame(time, xrFrame);
+    });
+  }
+
+  public setOpticalPoseProvider(
+    provider: ((nowMs: number, gyroQuat: QuaternionLike | null) => ArOpticalPoseSample | null) | null,
+  ): void {
+    this.opticalPoseProvider = provider;
   }
 
   public setCameraHeightMeters(heightMeters: number): void {
@@ -644,30 +707,18 @@ export class ArStakingEngine {
 
   /**
    * Vector horizontal normalizado `(dirX, dirZ)` hacia donde apunta la cámara 3D en el plano XZ.
-   * Usa `camera.getWorldDirection` proyectado a `y = 0` para que caminar hacia un poste en pantalla
-   * acerque siempre la cámara directamente a ese poste sin signos invertidos ni `alpha === null`.
+   * Usa `camera.getWorldDirection` y si la cámara apunta casi vertical (`|y| > 0.85`, pitch > ~58°),
+   * conserva el último rumbo horizontal válido para no desviar la caminata PDR al mirar al piso.
    */
   public getCameraForwardXZ(): { dirX: number; dirZ: number } {
     const forwardVec = this.forwardVecTmp;
     this.camera.getWorldDirection(forwardVec);
-    forwardVec.y = 0;
-    if (
-      Number.isFinite(forwardVec.x) &&
-      Number.isFinite(forwardVec.z) &&
-      forwardVec.lengthSq() > 1e-6
-    ) {
-      forwardVec.normalize();
-      this.lastCamForwardXZ = { x: forwardVec.x, z: forwardVec.z };
-      return { dirX: forwardVec.x, dirZ: forwardVec.z };
-    }
-    if (
-      Number.isFinite(this.lastCamForwardXZ.x) &&
-      Number.isFinite(this.lastCamForwardXZ.z) &&
-      Math.hypot(this.lastCamForwardXZ.x, this.lastCamForwardXZ.z) > 1e-4
-    ) {
-      return { dirX: this.lastCamForwardXZ.x, dirZ: this.lastCamForwardXZ.z };
-    }
-    return { dirX: 0, dirZ: -1 };
+    const resolved = resolveHorizontalForwardDirection(forwardVec, {
+      dirX: this.lastCamForwardXZ.x,
+      dirZ: this.lastCamForwardXZ.z,
+    });
+    this.lastCamForwardXZ = { x: resolved.dirX, z: resolved.dirZ };
+    return resolved;
   }
 
   /**
@@ -686,17 +737,26 @@ export class ArStakingEngine {
       quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
       pitchDeg: this.lastPitchDeg,
       headingDeg: this.lastHeadingDeg,
-      isWorldLocked: this.mode === 'webxr' || this.mode === 'simulator',
+      isWorldLocked:
+        this.mode === 'webxr' ||
+        this.mode === 'simulator' ||
+        (this.mode === 'aruco-optical' && this.opticalLockState !== 'searching'),
       trackingQuality:
         this.mode === 'webxr'
           ? this.reticleMode === 'hit-test'
             ? 'good'
             : 'limited'
-          : this.mode === 'camera-sensors'
-            ? this.hasDeviceOrientation
+          : this.mode === 'aruco-optical'
+            ? this.opticalLockState === 'optical-locked'
               ? 'good'
-              : 'limited'
-            : 'good',
+              : this.opticalLockState === 'gyro-hold'
+                ? 'limited'
+                : 'lost'
+            : this.mode === 'camera-sensors'
+              ? this.hasDeviceOrientation
+                ? 'good'
+                : 'limited'
+              : 'good',
     };
   }
 
@@ -708,6 +768,9 @@ export class ArStakingEngine {
     this.loggedFirstLoopFrame = false;
     this.simulatorEnvGroup.visible = true;
     this.reticleGroup.visible = true;
+    this.layoutGroup.visible = true;
+    this.camera.fov = 68;
+    this.camera.updateProjectionMatrix();
     this.scene.background = new THREE.Color('#d9e8dc');
     this.renderer.setClearColor('#d9e8dc', 1);
     this.simPos.set(-1.5, 1.6, 2.0);
@@ -1103,14 +1166,74 @@ export class ArStakingEngine {
       this.camera.getWorldDirection(wd);
       lookDirY = wd.y;
       camPos = { x: this.sensorPos.x, y: this.sensorPos.y, z: this.sensorPos.z };
-      wd.y = 0;
-      if (Number.isFinite(wd.x) && Number.isFinite(wd.z) && wd.lengthSq() > 1e-6) {
-        wd.normalize();
-        camForwardXZ = { x: wd.x, z: wd.z };
-        this.lastCamForwardXZ = camForwardXZ;
-      } else {
-        camForwardXZ = { ...this.lastCamForwardXZ };
+      const resolvedFwd = resolveHorizontalForwardDirection(wd, {
+        dirX: this.lastCamForwardXZ.x,
+        dirZ: this.lastCamForwardXZ.z,
+      });
+      camForwardXZ = { x: resolvedFwd.dirX, z: resolvedFwd.dirZ };
+      this.lastCamForwardXZ = camForwardXZ;
+
+      this.reticleValid = false;
+      this.reticleMode = 'none';
+      this.reticlePos = { x: camPos.x, y: 0, z: camPos.z };
+    } else if (this.mode === 'aruco-optical') {
+      // Construir cuaternión de giroscopio actual (para fusión `gyro-hold` cuando el marcador sale de cuadro)
+      let gyroQuat: QuaternionLike | null = null;
+      if (this.hasDeviceOrientation) {
+        const screenAngleDeg =
+          typeof screen !== 'undefined' && screen.orientation
+            ? screen.orientation.angle
+            : typeof window.orientation === 'number'
+              ? window.orientation
+              : 0;
+        const orientRad = -(screenAngleDeg * Math.PI) / 180;
+        EULER_TMP.set(this.deviceEuler.beta, this.deviceEuler.alpha, -this.deviceEuler.gamma, 'YXZ');
+        Q_HEADING_TMP.setFromEuler(EULER_TMP);
+        Q_HEADING_TMP.multiply(Q_SCREEN_ADJUST);
+        Q_ORIENT_TMP.setFromAxisAngle(ZEE_AXIS, orientRad);
+        Q_HEADING_TMP.multiply(Q_ORIENT_TMP);
+        gyroQuat = {
+          x: Q_HEADING_TMP.x,
+          y: Q_HEADING_TMP.y,
+          z: Q_HEADING_TMP.z,
+          w: Q_HEADING_TMP.w,
+        };
       }
+
+      const optical = this.opticalPoseProvider
+        ? this.opticalPoseProvider(performance.now(), gyroQuat)
+        : null;
+
+      if (optical && optical.locked) {
+        this.opticalLockState = optical.state;
+        this.layoutGroup.visible = true;
+        this.sensorPos.set(optical.position.x, optical.position.y, optical.position.z);
+        this.camera.position.set(optical.position.x, optical.position.y, optical.position.z);
+        this.camera.quaternion.set(
+          optical.quaternion.x,
+          optical.quaternion.y,
+          optical.quaternion.z,
+          optical.quaternion.w,
+        );
+      } else {
+        this.opticalLockState = 'searching';
+        this.layoutGroup.visible = false;
+        this.camera.position.set(this.sensorPos.x, this.sensorPos.y, this.sensorPos.z);
+        if (gyroQuat) {
+          this.camera.quaternion.set(gyroQuat.x, gyroQuat.y, gyroQuat.z, gyroQuat.w);
+        }
+      }
+
+      const wd = this.forwardVecTmp;
+      this.camera.getWorldDirection(wd);
+      lookDirY = wd.y;
+      camPos = { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z };
+      const resolvedFwd = resolveHorizontalForwardDirection(wd, {
+        dirX: this.lastCamForwardXZ.x,
+        dirZ: this.lastCamForwardXZ.z,
+      });
+      camForwardXZ = { x: resolvedFwd.dirX, z: resolvedFwd.dirZ };
+      this.lastCamForwardXZ = camForwardXZ;
 
       this.reticleValid = false;
       this.reticleMode = 'none';
@@ -1168,7 +1291,7 @@ export class ArStakingEngine {
     let nearestGuide: NearestTargetGuide | null = null;
     if (this.sceneData.anchor) {
       const refPos =
-        this.mode === 'camera-sensors'
+        this.mode === 'camera-sensors' || this.mode === 'aruco-optical'
           ? { x: camPos.x, y: 0, z: camPos.z }
           : this.reticleValid
             ? this.reticlePos
@@ -1228,19 +1351,27 @@ export class ArStakingEngine {
       const trackingBackend: ArTrackingBackend =
         this.mode === 'webxr'
           ? 'webxr'
-          : this.mode === 'camera-sensors'
-            ? 'sensors-gps'
-            : 'simulator';
+          : this.mode === 'aruco-optical'
+            ? 'aruco-optical'
+            : this.mode === 'camera-sensors'
+              ? 'sensors-gps'
+              : 'simulator';
       const trackingQuality: ArTrackingQuality =
         this.mode === 'webxr'
           ? this.reticleMode === 'hit-test'
             ? 'good'
             : 'limited'
-          : this.mode === 'camera-sensors'
-            ? this.hasDeviceOrientation
+          : this.mode === 'aruco-optical'
+            ? this.opticalLockState === 'optical-locked'
               ? 'good'
-              : 'limited'
-            : 'good';
+              : this.opticalLockState === 'gyro-hold'
+                ? 'limited'
+                : 'lost'
+            : this.mode === 'camera-sensors'
+              ? this.hasDeviceOrientation
+                ? 'good'
+                : 'limited'
+              : 'good';
 
       this.callbacks.onTelemetry({
         reticleValid: this.reticleValid,

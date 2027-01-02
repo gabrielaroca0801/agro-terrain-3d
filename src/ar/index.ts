@@ -4,4 +4,7 @@ export * from './fieldCalibration';
 export * from './nativeArCore';
 export * from './trackingBridge';
 export * from './pdrTracker';
+export * from './jsAruco2Bridge';
+export * from './arucoPrintablePdf';
+export * from './arucoPoseEngine';
 export * from './ArStakingEngine';

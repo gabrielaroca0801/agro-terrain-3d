@@ -20,10 +20,49 @@ export const DEFAULT_INTERPOLATION_MS = 180;
 
 const STEP_LENGTH_STORAGE_KEY = 'agro_terrain_ar_pdr_step_length_v1';
 const MIN_DIR_NORM = 1e-4;
+/** Umbral de componente vertical |forward.y| (~58° de pitch) sobre el cual se conserva el último rumbo horizontal válido */
+export const PDR_VERTICAL_PITCH_Y_THRESHOLD = 0.85;
 
 export interface PdrDirectionXZ {
   dirX: number;
   dirZ: number;
+}
+
+/**
+ * Proyecta un vector 3D de dirección de cámara `(x, y, z)` al plano horizontal `(dirX, dirZ)`.
+ * Si la cámara apunta casi verticalmente hacia abajo o arriba (`Math.abs(y) > 0.85`, pitch > ~58°)
+ * o el vector horizontal es degenerado/no finito, conserva `lastValidHorizontal` en lugar de usar ruido.
+ */
+export function resolveHorizontalForwardDirection(
+  forwardVec: { x: number; y: number; z: number } | null | undefined,
+  lastValidHorizontal: PdrDirectionXZ = { dirX: 0, dirZ: -1 },
+): PdrDirectionXZ {
+  const fallbackLen = Math.hypot(lastValidHorizontal.dirX, lastValidHorizontal.dirZ);
+  const safeFallback: PdrDirectionXZ =
+    Number.isFinite(lastValidHorizontal.dirX) &&
+    Number.isFinite(lastValidHorizontal.dirZ) &&
+    Number.isFinite(fallbackLen) &&
+    fallbackLen >= MIN_DIR_NORM
+      ? {
+          dirX: lastValidHorizontal.dirX / fallbackLen,
+          dirZ: lastValidHorizontal.dirZ / fallbackLen,
+        }
+      : { dirX: 0, dirZ: -1 };
+
+  if (!forwardVec) return safeFallback;
+  const { x, y, z } = forwardVec;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return safeFallback;
+  }
+  if (Math.abs(y) > PDR_VERTICAL_PITCH_Y_THRESHOLD) {
+    return safeFallback;
+  }
+  const horizSq = x * x + z * z;
+  if (!Number.isFinite(horizSq) || horizSq <= 1e-6) {
+    return safeFallback;
+  }
+  const horizLen = Math.sqrt(horizSq);
+  return { dirX: x / horizLen, dirZ: z / horizLen };
 }
 
 export type PdrHeadingInput =
