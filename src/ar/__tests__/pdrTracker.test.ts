@@ -1,22 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_INTERPOLATION_MS,
   DEFAULT_STEP_LENGTH_M,
   DEFAULT_STEP_THRESHOLD,
+  MAX_STEP_THRESHOLD,
+  MIN_STEP_THRESHOLD,
   PdrTracker,
   clampStepLengthMeters,
   clampStepThreshold,
+  type PdrHeadingInput,
 } from '../pdrTracker';
 
 function simulateFootstep(
   tracker: PdrTracker,
   startMs: number,
-  headingRad: number,
+  heading: PdrHeadingInput,
   peakAccelY = 12.6,
 ): boolean {
   // Reposo -> pico sobre umbral -> cruce de bajada
-  const r1 = tracker.processAccelerationSample(0, 9.81, 0, startMs, headingRad);
-  const r2 = tracker.processAccelerationSample(0, peakAccelY, 0, startMs + 40, headingRad);
-  const r3 = tracker.processAccelerationSample(0, 9.81, 0, startMs + 80, headingRad);
+  const r1 = tracker.processAccelerationSample(0, 9.81, 0, startMs, heading);
+  const r2 = tracker.processAccelerationSample(0, peakAccelY, 0, startMs + 40, heading);
+  const r3 = tracker.processAccelerationSample(0, 9.81, 0, startMs + 80, heading);
   return r1.stepDetected || r2.stepDetected || r3.stepDetected;
 }
 
@@ -160,10 +164,80 @@ describe('Motor PDR (pdrTracker) — Podómetro + Brújula + Interpolación + Re
     expect(cleared.distanceWalkedMeters).toBe(0);
 
     // Validación de rangos permitidos
+    expect(DEFAULT_STEP_THRESHOLD).toBe(1.1);
+    expect(MIN_STEP_THRESHOLD).toBe(0.7);
+    expect(MAX_STEP_THRESHOLD).toBe(2.5);
+    expect(DEFAULT_INTERPOLATION_MS).toBe(180);
     expect(clampStepLengthMeters(0.2)).toBe(0.45);
     expect(clampStepLengthMeters(1.8)).toBe(1.0);
     expect(clampStepLengthMeters(Number.NaN)).toBe(0.7);
-    expect(clampStepThreshold(0.3)).toBe(0.9);
+    expect(clampStepThreshold(0.3)).toBe(0.7);
     expect(clampStepThreshold(5.0)).toBe(2.5);
+    expect(clampStepThreshold(Number.NaN)).toBe(1.1);
+  });
+
+  it('mueve (x, z) ~2.10 m tras 3 pasos manuales y 3 picos de acelerómetro avanzando el reloj en getState()', () => {
+    // 1. 3 pasos manuales usando vector de dirección horizontal normalizado (sin llamar update())
+    const manualTracker = new PdrTracker({ stepLengthMeters: 0.7 });
+    manualTracker.stepManual(0.7, { dirX: 3, dirZ: 4 }, 1000); // normalizado -> (0.6, 0.8)
+    manualTracker.stepManual(0.7, { dirX: 3, dirZ: 4 }, 1500);
+    manualTracker.stepManual(0.7, { dirX: 3, dirZ: 4 }, 2000);
+
+    // A mitad de la interpolación del 3er paso (2090 ms = 90 ms de 180 ms)
+    const mid = manualTracker.getState(2090);
+    expect(mid.isInterpolating).toBe(true);
+    expect(Math.hypot(mid.x, mid.z)).toBeGreaterThan(1.4);
+    expect(Math.hypot(mid.x, mid.z)).toBeLessThan(2.1);
+
+    // Al completar los 180 ms (2200 ms), getState() avanza automáticamente sin requerir tick externo
+    const afterManual = manualTracker.getState(2200);
+    expect(afterManual.stepsCount).toBe(3);
+    expect(afterManual.x).toBeCloseTo(2.1 * 0.6, 3);
+    expect(afterManual.z).toBeCloseTo(2.1 * 0.8, 3);
+    expect(Math.hypot(afterManual.x, afterManual.z)).toBeCloseTo(2.1, 3);
+    expect(Math.hypot(afterManual.x, afterManual.z)).toBeGreaterThan(2.0);
+    expect(afterManual.isInterpolating).toBe(false);
+
+    // 2. 3 picos sintéticos de acelerómetro a ritmo normal (pico 11.4 m/s² > umbral 1.10 m/s²)
+    const accelTracker = new PdrTracker({ stepLengthMeters: 0.7 });
+    accelTracker.processAccelerationSample(0, 9.81, 0, 0, { dirX: 0, dirZ: -1 });
+    expect(simulateFootstep(accelTracker, 100, { dirX: 0, dirZ: -1 }, 11.4)).toBe(true);
+    expect(simulateFootstep(accelTracker, 600, { dirX: 0, dirZ: -1 }, 11.4)).toBe(true);
+    expect(simulateFootstep(accelTracker, 1100, { dirX: 0, dirZ: -1 }, 11.4)).toBe(true);
+
+    const afterAccel = accelTracker.update(1400);
+    expect(afterAccel.stepsCount).toBe(3);
+    expect(afterAccel.x).toBeCloseTo(0, 3);
+    expect(afterAccel.z).toBeCloseTo(-2.1, 3);
+    expect(Math.hypot(afterAccel.x, afterAccel.z)).toBeCloseTo(2.1, 3);
+  });
+
+  it('no congela ni corrompe la posición con NaN, null o vector cero en el rumbo (usa último válido o (0, -1))', () => {
+    // Caso A: Sin rumbo previo válido, pasar NaN usa fallback (0, -1) y NO descarta el paso
+    const t1 = new PdrTracker({ stepLengthMeters: 0.7 });
+    t1.stepManual(0.7, Number.NaN, 1000);
+    t1.stepManual(0.7, null, 1400);
+    t1.stepManual(0.7, { dirX: 0, dirZ: 0 }, 1800);
+
+    const s1 = t1.getState(2100);
+    expect(Number.isFinite(s1.x)).toBe(true);
+    expect(Number.isFinite(s1.z)).toBe(true);
+    expect(s1.stepsCount).toBe(3);
+    expect(s1.x).toBeCloseTo(0, 3);
+    expect(s1.z).toBeCloseTo(-2.1, 3);
+
+    // Caso B: Con rumbo previo válido (+1, 0), pasar NaN o vector NaN conserva (+1, 0)
+    const t2 = new PdrTracker({ stepLengthMeters: 0.7 });
+    t2.processAccelerationSample(0, 9.81, 0, 0, { dirX: 1, dirZ: 0 });
+    expect(simulateFootstep(t2, 100, { dirX: 1, dirZ: 0 }, 12.2)).toBe(true);
+    expect(simulateFootstep(t2, 600, { dirX: Number.NaN, dirZ: Number.NaN }, 12.2)).toBe(true);
+    t2.stepManual(0.7, Number.NaN, 1100);
+
+    const s2 = t2.getState(1400);
+    expect(Number.isFinite(s2.x)).toBe(true);
+    expect(Number.isFinite(s2.z)).toBe(true);
+    expect(s2.stepsCount).toBe(3);
+    expect(s2.x).toBeCloseTo(2.1, 3);
+    expect(s2.z).toBeCloseTo(0, 3);
   });
 });

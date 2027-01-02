@@ -185,6 +185,8 @@ export function ArFieldView({
   );
   const [pdrStepsCount, setPdrStepsCount] = useState<number>(0);
   const [pdrDistanceM, setPdrDistanceM] = useState<number>(0);
+  const [pdrPos, setPdrPos] = useState<{ x: number; z: number }>({ x: 0, z: 0 });
+  const [pdrAnchorOrigin, setPdrAnchorOrigin] = useState<{ x: number; z: number }>({ x: 0, z: 0 });
 
   // GPS congelado por defecto (gpsAutoFollow = false) para eliminar saltos de ±5 m
   const [gpsAutoFollow, setGpsAutoFollow] = useState<boolean>(false);
@@ -244,6 +246,12 @@ export function ArFieldView({
   const pdrTrackerRef = useRef<PdrTracker>(
     new PdrTracker({ stepLengthMeters: loadStepLengthMeters() }),
   );
+  const pdrPosRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
+  const pdrAnchorOriginRef = useRef<{ x: number; z: number }>({ x: 0, z: 0 });
+  const activeModeRef = useRef<ArEngineMode | null>(activeMode);
+  activeModeRef.current = activeMode;
+  const stepLengthRef = useRef<number>(stepLengthMeters);
+  stepLengthRef.current = stepLengthMeters;
   const gpsDriftFilterRef = useRef(new GpsDriftFilter(1.5, 12, 0.45));
   const stopBgGpsRef = useRef<(() => void) | null>(null);
 
@@ -568,40 +576,58 @@ export function ArFieldView({
     [anchor, followTerrainElevation],
   );
 
-  // Conectar proveedor de posición PDR a 60 FPS en modo `camera-sensors`
-  useEffect(() => {
-    if (activeMode !== 'camera-sensors' || !engineRef.current) return;
-    const engine = engineRef.current;
-    engine.setSensorPositionProvider((nowMs) => {
-      const st = pdrTrackerRef.current.getState(nowMs);
-      const localZ = mirrorSide ? -st.z : st.z;
-      const groundY = followTerrainElevation
-        ? getTerrainElevation({ x: st.x, y: localZ }, metrics.centroid, frame, slopeConfig) -
-          p1BaseTerrainY
-        : 0;
-      return { x: st.x, z: st.z, terrainY: groundY };
-    });
-    return () => {
-      engine.setSensorPositionProvider(null);
-    };
-  }, [
-    activeMode,
+  // Contexto de terreno estable en useRef para evitar closures obsoletos dentro del loop 60 FPS
+  const terrainCtxRef = useRef({
     followTerrainElevation,
-    frame,
-    metrics.centroid,
     mirrorSide,
+    frame,
+    centroid: metrics.centroid,
     p1BaseTerrainY,
     slopeConfig,
-  ]);
+  });
+  terrainCtxRef.current = {
+    followTerrainElevation,
+    mirrorSide,
+    frame,
+    centroid: metrics.centroid,
+    p1BaseTerrainY,
+    slopeConfig,
+  };
+
+  // Proveedor estable (sin closures de estado React) que lee el estado fresco de pdrTracker en cada frame
+  const readPdrSensorPosition = useCallback((nowMs: number) => {
+    const st = pdrTrackerRef.current.getState(nowMs);
+    pdrPosRef.current = { x: st.x, z: st.z };
+    const ctx = terrainCtxRef.current;
+    const localZ = ctx.mirrorSide ? -st.z : st.z;
+    const groundY = ctx.followTerrainElevation
+      ? getTerrainElevation({ x: st.x, y: localZ }, ctx.centroid, ctx.frame, ctx.slopeConfig) -
+        ctx.p1BaseTerrainY
+      : 0;
+    return {
+      x: st.x,
+      z: st.z,
+      terrainY: Number.isFinite(groundY) ? groundY : 0,
+    };
+  }, []);
+
+  // Garantizar conexión del proveedor PDR a 60 FPS en modo `camera-sensors` (respaldo ante cambios de UI)
+  useEffect(() => {
+    if (activeMode !== 'camera-sensors' || !engineRef.current) return;
+    engineRef.current.setSensorPositionProvider(readPdrSensorPosition);
+  }, [activeMode, arUiMode, readPdrSensorPosition]);
 
   // Activar podómetro PDR (`DeviceMotionEvent`) SOLO en Modo Caminar 🔒
   useEffect(() => {
     if (activeMode !== 'camera-sensors' || arUiMode !== 'walk') return;
     const detach = pdrTrackerRef.current.attachWindowListener(
-      () => engineRef.current?.getCameraForwardHeadingRad() ?? 0,
+      () => engineRef.current?.getCameraForwardXZ() ?? { dirX: 0, dirZ: -1 },
       (st) => {
+        pdrPosRef.current = { x: st.x, z: st.z };
         setPdrStepsCount(st.stepsCount);
         setPdrDistanceM(st.distanceWalkedMeters);
+        setPdrPos({ x: st.x, z: st.z });
+        engineRef.current?.syncSensorPositionNow();
         navigator.vibrate?.(12);
       },
     );
@@ -628,6 +654,8 @@ export function ArFieldView({
         if (res.accepted && engineRef.current) {
           const worldZ = mirrorSide ? -res.z : res.z;
           pdrTrackerRef.current.resetToPoint(res.x, worldZ);
+          pdrPosRef.current = { x: res.x, z: worldZ };
+          setPdrPos({ x: res.x, z: worldZ });
           const groundY =
             getTerrainElevation({ x: res.x, y: res.z }, metrics.centroid, frame, slopeConfig) -
             p1BaseTerrainY;
@@ -672,7 +700,18 @@ export function ArFieldView({
     if (!canvasHostRef.current) return null;
     if (!engineRef.current) {
       engineRef.current = new ArStakingEngine(canvasHostRef.current, {
-        onTelemetry: (t) => setTelemetry(t),
+        onTelemetry: (t) => {
+          setTelemetry(t);
+          if (activeModeRef.current === 'camera-sensors') {
+            const st = pdrTrackerRef.current.getState(performance.now());
+            pdrPosRef.current = { x: st.x, z: st.z };
+            setPdrPos((prev) =>
+              Math.abs(prev.x - st.x) > 0.005 || Math.abs(prev.z - st.z) > 0.005
+                ? { x: st.x, z: st.z }
+                : prev,
+            );
+          }
+        },
         onLog: (s) => pushLogStep(s),
       });
       engineRef.current.setCameraHeightMeters(cameraHeightMeters);
@@ -905,8 +944,12 @@ export function ArFieldView({
     );
     pdrTrackerRef.current.setStepLengthMeters(stepLengthMeters);
     pdrTrackerRef.current.resetToPoint(0, 0, { resetCounters: true });
+    pdrPosRef.current = { x: 0, z: 0 };
+    pdrAnchorOriginRef.current = { x: 0, z: 0 };
     setPdrStepsCount(0);
     setPdrDistanceM(0);
+    setPdrPos({ x: 0, z: 0 });
+    setPdrAnchorOrigin({ x: 0, z: 0 });
     setGpsAutoFollow(false);
     setReanchorSheetOpen(false);
     setMirrorSide(false);
@@ -939,6 +982,8 @@ export function ArFieldView({
 
     engine.setCameraHeightMeters(cameraHeightMeters);
     engine.setCameraSensorHeadingOffset(0);
+    // Conectar el proveedor PDR de forma síncrona tras crear el motor (evita condición de carrera con await video.play)
+    engine.setSensorPositionProvider(readPdrSensorPosition);
     pushCurrentSceneData(engine, sensorAnchor);
     engine.startCameraSensorsMode({ x: 0, y: cameraHeightMeters, z: 0 });
   };
@@ -1079,6 +1124,11 @@ export function ArFieldView({
         setGpsAutoFollow(false);
         gpsDriftFilterRef.current.setOrigin(result.localX, result.localZ);
         pdrTrackerRef.current.resetToPoint(result.localX, worldZ);
+        pdrPosRef.current = { x: result.localX, z: worldZ };
+        pdrAnchorOriginRef.current = { x: result.localX, z: worldZ };
+        setPdrPos({ x: result.localX, z: worldZ });
+        setPdrAnchorOrigin({ x: result.localX, z: worldZ });
+        engineRef.current?.setSensorPositionProvider(readPdrSensorPosition);
         engineRef.current?.setCameraSensorPosition(
           result.localX,
           worldZ,
@@ -1185,6 +1235,8 @@ export function ArFieldView({
       const nextX = st.targetX + dx;
       const nextZ = st.targetZ + dz;
       pdrTrackerRef.current.resetToPoint(nextX, nextZ);
+      pdrPosRef.current = { x: nextX, z: nextZ };
+      setPdrPos({ x: nextX, z: nextZ });
       engineRef.current?.setCameraSensorPosition(nextX, nextZ);
       return;
     }
@@ -1207,6 +1259,11 @@ export function ArFieldView({
     if (activeMode === 'camera-sensors') {
       gpsDriftFilterRef.current.setOrigin(opt.localX, opt.localZ);
       pdrTrackerRef.current.resetToPoint(world.x, world.z);
+      pdrPosRef.current = { x: world.x, z: world.z };
+      pdrAnchorOriginRef.current = { x: world.x, z: world.z };
+      setPdrPos({ x: world.x, z: world.z });
+      setPdrAnchorOrigin({ x: world.x, z: world.z });
+      engineRef.current?.setSensorPositionProvider(readPdrSensorPosition);
       engineRef.current?.setCameraSensorPosition(
         world.x,
         world.z,
@@ -1422,6 +1479,8 @@ export function ArFieldView({
     if (activeMode === 'camera-sensors') {
       await requestMotionSensorPermission();
       pdrTrackerRef.current.setStepLengthMeters(stepLengthMeters);
+      engineRef.current?.setSensorPositionProvider(readPdrSensorPosition);
+      engineRef.current?.syncSensorPositionNow();
     }
     setFollowTerrainElevation(true);
     setUnlockArmed(false);
@@ -1456,15 +1515,18 @@ export function ArFieldView({
 
   const handleManualStepForward = () => {
     if (activeMode === 'camera-sensors') {
-      const headingRad = engineRef.current?.getCameraForwardHeadingRad() ?? 0;
-      const st = pdrTrackerRef.current.stepManual(stepLengthMeters, headingRad, performance.now());
+      const dir = engineRef.current?.getCameraForwardXZ() ?? { dirX: 0, dirZ: -1 };
+      const st = pdrTrackerRef.current.stepManual(stepLengthRef.current, dir, performance.now());
+      pdrPosRef.current = { x: st.x, z: st.z };
       setPdrStepsCount(st.stepsCount);
       setPdrDistanceM(st.distanceWalkedMeters);
+      setPdrPos({ x: st.x, z: st.z });
+      engineRef.current?.syncSensorPositionNow();
       navigator.vibrate?.(15);
     } else if (activeMode === 'simulator') {
-      engineRef.current?.simulatorStepForward(stepLengthMeters);
+      engineRef.current?.simulatorStepForward(stepLengthRef.current);
       setPdrStepsCount((c) => c + 1);
-      setPdrDistanceM((d) => Number((d + stepLengthMeters).toFixed(2)));
+      setPdrDistanceM((d) => Number((d + stepLengthRef.current).toFixed(2)));
       navigator.vibrate?.(15);
     }
   };
@@ -1508,6 +1570,10 @@ export function ArFieldView({
   const hudSubText = highSunMode ? 'text-black font-semibold' : 'text-[#9CA39B]';
 
   const nearest = telemetry.nearestGuide;
+  const pdrDisplacementM = Math.hypot(
+    pdrPos.x - pdrAnchorOrigin.x,
+    pdrPos.z - pdrAnchorOrigin.z,
+  );
   const cornerSlots =
     targetCornerCount === 'free'
       ? Math.max(4, capturedCorners.length + 1)
@@ -2507,6 +2573,14 @@ export function ArFieldView({
                             <span className="opacity-75">({pdrDistanceM.toFixed(1)} m)</span>
                           )}
                         </span>
+                        {activeMode === 'camera-sensors' && (
+                          <span
+                            className={`rounded border border-current/15 px-1.5 py-px text-[10px] font-semibold ${hudSubText}`}
+                            title={`Posición 3D: X ${pdrPos.x.toFixed(2)} m · Z ${pdrPos.z.toFixed(2)} m`}
+                          >
+                            Δ: {pdrDisplacementM.toFixed(1)} m
+                          </span>
+                        )}
                         <span className={hudSubText}>
                           {progressSummary.done}/{progressSummary.total}
                         </span>

@@ -185,7 +185,8 @@ export class ArStakingEngine {
   private sensorPosProvider:
     | ((nowMs: number) => { x: number; z: number; terrainY?: number } | null)
     | null = null;
-  private lastCamForwardXZ = { x: 1, z: 0 };
+  private lastCamForwardXZ = { x: 0, z: -1 };
+  private readonly forwardVecTmp = new THREE.Vector3();
   private hasDeviceOrientation = false;
   private orientationFilter = new LowPassOrientationFilter(0.22);
   private deviceEuler = { alpha: 0, beta: Math.PI / 2, gamma: 0 };
@@ -390,15 +391,22 @@ export class ArStakingEngine {
     this.boundDeviceOrientation = (e: DeviceOrientationEvent) => {
       if (e.alpha === null && e.beta === null && e.gamma === null) return;
       const deg = Math.PI / 180;
-      const alphaDeg = typeof e.alpha === 'number' ? e.alpha : 0;
-      const betaDeg = typeof e.beta === 'number' ? e.beta : 90;
-      const gammaDeg = typeof e.gamma === 'number' ? e.gamma : 0;
-      this.deviceEuler = this.orientationFilter.update(
+      const alphaDeg = typeof e.alpha === 'number' && Number.isFinite(e.alpha) ? e.alpha : 0;
+      const betaDeg = typeof e.beta === 'number' && Number.isFinite(e.beta) ? e.beta : 90;
+      const gammaDeg = typeof e.gamma === 'number' && Number.isFinite(e.gamma) ? e.gamma : 0;
+      const nextEuler = this.orientationFilter.update(
         alphaDeg * deg,
         betaDeg * deg,
         gammaDeg * deg,
       );
-      this.hasDeviceOrientation = true;
+      if (
+        Number.isFinite(nextEuler.alpha) &&
+        Number.isFinite(nextEuler.beta) &&
+        Number.isFinite(nextEuler.gamma)
+      ) {
+        this.deviceEuler = nextEuler;
+        this.hasDeviceOrientation = true;
+      }
     };
 
     window.addEventListener('keydown', this.boundKeyDown);
@@ -518,10 +526,22 @@ export class ArStakingEngine {
     this.orientationFilter.reset();
     this.sensorFloorY = initialStandPos.y - this.cameraHeightMeters;
     this.sensorPos.set(initialStandPos.x, initialStandPos.y, initialStandPos.z);
+    if (this.sensorPosProvider) {
+      const sampled = this.sensorPosProvider(performance.now());
+      if (sampled && Number.isFinite(sampled.x) && Number.isFinite(sampled.z)) {
+        if (typeof sampled.terrainY === 'number' && Number.isFinite(sampled.terrainY)) {
+          this.sensorFloorY = sampled.terrainY;
+        }
+        this.sensorPos.set(sampled.x, this.sensorFloorY + this.cameraHeightMeters, sampled.z);
+      }
+    }
+    this.camera.position.set(this.sensorPos.x, this.sensorPos.y, this.sensorPos.z);
     this.hasDeviceOrientation = false;
     // Por defecto mirando a lo largo de +X (eje P1 -> P2) cuando no hay giroscopio activo
     this.manualSensorYaw = -Math.PI / 2;
     this.manualSensorPitch = -0.15;
+    this.lastCamForwardXZ = { x: 1, z: 0 };
+    this.lastTelemetryEmit = 0;
 
     window.addEventListener('deviceorientation', this.boundDeviceOrientation, true);
     this.callbacks.onLog?.('Cámara PDR activa (Giroscopio + Podómetro)');
@@ -548,8 +568,63 @@ export class ArStakingEngine {
   }
 
   public setCameraSensorPosition(localX: number, localZ: number, terrainY = 0): void {
-    this.sensorFloorY = terrainY;
-    this.sensorPos.set(localX, terrainY + this.cameraHeightMeters, localZ);
+    const safeX = Number.isFinite(localX) ? localX : 0;
+    const safeZ = Number.isFinite(localZ) ? localZ : 0;
+    const safeTerrainY = Number.isFinite(terrainY) ? terrainY : this.sensorFloorY;
+    this.sensorFloorY = safeTerrainY;
+    this.sensorPos.set(safeX, safeTerrainY + this.cameraHeightMeters, safeZ);
+    if (this.mode === 'camera-sensors') {
+      this.camera.position.set(this.sensorPos.x, this.sensorPos.y, this.sensorPos.z);
+      this.emitSensorTelemetryNow();
+    }
+  }
+
+  public syncSensorPositionNow(nowMs = performance.now()): void {
+    if (this.disposed || this.mode !== 'camera-sensors') return;
+    if (this.sensorPosProvider) {
+      const sampled = this.sensorPosProvider(nowMs);
+      if (sampled && Number.isFinite(sampled.x) && Number.isFinite(sampled.z)) {
+        if (typeof sampled.terrainY === 'number' && Number.isFinite(sampled.terrainY)) {
+          this.sensorFloorY = sampled.terrainY;
+        }
+        this.sensorPos.set(sampled.x, this.sensorFloorY + this.cameraHeightMeters, sampled.z);
+      }
+    }
+    this.camera.position.set(this.sensorPos.x, this.sensorPos.y, this.sensorPos.z);
+    this.emitSensorTelemetryNow();
+  }
+
+  private emitSensorTelemetryNow(): void {
+    if (this.disposed || this.mode !== 'camera-sensors') return;
+    const camPos: Vec3 = { x: this.sensorPos.x, y: this.sensorPos.y, z: this.sensorPos.z };
+    const fwd = this.getCameraForwardXZ();
+    const camForwardXZ = { x: fwd.dirX, z: fwd.dirZ };
+    const nearestGuide = this.sceneData.anchor
+      ? findNearestPendingTarget(
+          { x: camPos.x, y: 0, z: camPos.z },
+          camForwardXZ,
+          this.sceneData.targets,
+          this.sceneData.statuses,
+          this.sceneData.anchor,
+          this.sceneData.followTerrainElevation,
+          { filter: this.sceneData.filter, hideDone: this.sceneData.hideDone },
+        )
+      : null;
+
+    this.lastTelemetryEmit = performance.now();
+    this.callbacks.onTelemetry({
+      reticleValid: false,
+      reticleMode: 'none',
+      reticlePos: { x: camPos.x, y: 0, z: camPos.z },
+      cameraPos: camPos,
+      pitchDeg: this.lastPitchDeg,
+      headingDeg: this.lastHeadingDeg,
+      trackingBackend: 'sensors-gps',
+      trackingQuality: this.hasDeviceOrientation ? 'good' : 'limited',
+      nearestGuide,
+      fps: this.currentFps,
+      sensorActive: this.hasDeviceOrientation,
+    });
   }
 
   public stepCameraSensorPosition(dx: number, dz: number): void {
@@ -568,11 +643,40 @@ export class ArStakingEngine {
   }
 
   /**
+   * Vector horizontal normalizado `(dirX, dirZ)` hacia donde apunta la cámara 3D en el plano XZ.
+   * Usa `camera.getWorldDirection` proyectado a `y = 0` para que caminar hacia un poste en pantalla
+   * acerque siempre la cámara directamente a ese poste sin signos invertidos ni `alpha === null`.
+   */
+  public getCameraForwardXZ(): { dirX: number; dirZ: number } {
+    const forwardVec = this.forwardVecTmp;
+    this.camera.getWorldDirection(forwardVec);
+    forwardVec.y = 0;
+    if (
+      Number.isFinite(forwardVec.x) &&
+      Number.isFinite(forwardVec.z) &&
+      forwardVec.lengthSq() > 1e-6
+    ) {
+      forwardVec.normalize();
+      this.lastCamForwardXZ = { x: forwardVec.x, z: forwardVec.z };
+      return { dirX: forwardVec.x, dirZ: forwardVec.z };
+    }
+    if (
+      Number.isFinite(this.lastCamForwardXZ.x) &&
+      Number.isFinite(this.lastCamForwardXZ.z) &&
+      Math.hypot(this.lastCamForwardXZ.x, this.lastCamForwardXZ.z) > 1e-4
+    ) {
+      return { dirX: this.lastCamForwardXZ.x, dirZ: this.lastCamForwardXZ.z };
+    }
+    return { dirX: 0, dirZ: -1 };
+  }
+
+  /**
    * Rumbo horizontal actual de la cámara en radianes respecto al eje +X (`P1 -> P2`),
    * listo para `cos(rad)` en X y `sin(rad)` en Z del motor PDR.
    */
   public getCameraForwardHeadingRad(): number {
-    return Math.atan2(this.lastCamForwardXZ.z, this.lastCamForwardXZ.x);
+    const { dirX, dirZ } = this.getCameraForwardXZ();
+    return Math.atan2(dirZ, dirX);
   }
 
   public getTrackingPose(): ArTrackingPose {
@@ -965,7 +1069,8 @@ export class ArStakingEngine {
           this.sensorPos.set(sampled.x, this.sensorFloorY + this.cameraHeightMeters, sampled.z);
         }
       }
-      this.camera.position.copy(this.sensorPos);
+      // Aplicar explícitamente la posición fresca del PDR a la cámara 3D en cada frame
+      this.camera.position.set(this.sensorPos.x, this.sensorPos.y, this.sensorPos.z);
 
       if (this.hasDeviceOrientation) {
         // Conversión estándar Z-X'-Y'' de DeviceOrientationEvent a cuaternión de cámara Three.js
@@ -994,13 +1099,18 @@ export class ArStakingEngine {
         this.camera.rotation.x = this.manualSensorPitch;
       }
 
-      const wd = new THREE.Vector3();
+      const wd = this.forwardVecTmp;
       this.camera.getWorldDirection(wd);
       lookDirY = wd.y;
       camPos = { x: this.sensorPos.x, y: this.sensorPos.y, z: this.sensorPos.z };
-      const horizLen = Math.hypot(wd.x, wd.z) || 1;
-      camForwardXZ = { x: wd.x / horizLen, z: wd.z / horizLen };
-      this.lastCamForwardXZ = camForwardXZ;
+      wd.y = 0;
+      if (Number.isFinite(wd.x) && Number.isFinite(wd.z) && wd.lengthSq() > 1e-6) {
+        wd.normalize();
+        camForwardXZ = { x: wd.x, z: wd.z };
+        this.lastCamForwardXZ = camForwardXZ;
+      } else {
+        camForwardXZ = { ...this.lastCamForwardXZ };
+      }
 
       this.reticleValid = false;
       this.reticleMode = 'none';

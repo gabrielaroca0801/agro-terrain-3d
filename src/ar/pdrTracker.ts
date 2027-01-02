@@ -2,31 +2,45 @@
  * Motor PDR (Pedestrian Dead Reckoning — Podómetro + Brújula + Re-anclaje).
  * 100% TypeScript puro, sin dependencias externas (CERO React / Three.js / Leaflet).
  *
- * Convierte impulsos de acelerómetro (`DeviceMotionEvent`) y rumbo relativo al eje P1→P2
- * en desplazamientos horizontales suaves (interpolación 200 ms) en coordenadas locales `(x, z)`.
+ * Convierte impulsos de acelerómetro (`DeviceMotionEvent`) y dirección horizontal `(dirX, dirZ)`
+ * (o rumbo relativo `relativeHeadingRad`) en desplazamientos suaves (interpolación 180 ms)
+ * en coordenadas locales `(x, z)`.
  */
 
 export const DEFAULT_STEP_LENGTH_M = 0.7;
 export const MIN_STEP_LENGTH_M = 0.45;
 export const MAX_STEP_LENGTH_M = 1.0;
 
-export const DEFAULT_STEP_THRESHOLD = 1.45;
-export const MIN_STEP_THRESHOLD = 0.9;
+export const DEFAULT_STEP_THRESHOLD = 1.1;
+export const MIN_STEP_THRESHOLD = 0.7;
 export const MAX_STEP_THRESHOLD = 2.5;
 
 export const DEFAULT_REFRACTORY_MS = 340;
-export const DEFAULT_INTERPOLATION_MS = 200;
+export const DEFAULT_INTERPOLATION_MS = 180;
 
 const STEP_LENGTH_STORAGE_KEY = 'agro_terrain_ar_pdr_step_length_v1';
+const MIN_DIR_NORM = 1e-4;
+
+export interface PdrDirectionXZ {
+  dirX: number;
+  dirZ: number;
+}
+
+export type PdrHeadingInput =
+  | number
+  | PdrDirectionXZ
+  | { x: number; z: number }
+  | null
+  | undefined;
 
 export interface PdrTrackerOptions {
   /** Largo de paso en metros (defecto 0.70 m, rango 0.45 – 1.00 m) */
   stepLengthMeters?: number;
-  /** Umbral dinámico en m/s² para disparar paso (defecto 1.45, rango 0.9 – 2.5) */
+  /** Umbral dinámico en m/s² para disparar paso (defecto 1.10, rango 0.70 – 2.50) */
   threshold?: number;
   /** Tiempo refractario mínimo entre pasos en ms (defecto 340 ms) */
   refractoryMs?: number;
-  /** Duración de la interpolación suave por paso en ms (defecto 200 ms) */
+  /** Duración de la interpolación suave por paso en ms (defecto 180 ms) */
   interpolationMs?: number;
   /** Posición inicial local X en metros (defecto 0) */
   initialX?: number;
@@ -43,9 +57,9 @@ export interface PdrState {
   x: number;
   /** Posición interpolada actual Z en coordenadas locales del lote (m) */
   z: number;
-  /** Posición objetivo X al terminar la interpolación de 200 ms (m) */
+  /** Posición objetivo X al terminar la interpolación suave (m) */
   targetX: number;
-  /** Posición objetivo Z al terminar la interpolación de 200 ms (m) */
+  /** Posición objetivo Z al terminar la interpolación suave (m) */
   targetZ: number;
   isInterpolating: boolean;
   stepLengthMeters: number;
@@ -145,7 +159,7 @@ export class PdrTracker {
   private wasAboveThreshold = false;
   private lastStepTimeMs = -Infinity;
 
-  // Estado de posición e interpolación suave (200 ms)
+  // Estado de posición e interpolación suave (180 ms por defecto)
   private currentX: number;
   private currentZ: number;
   private interpStartX: number;
@@ -154,6 +168,10 @@ export class PdrTracker {
   private targetZ: number;
   private interpStartTimeMs = 0;
   private isInterpolating = false;
+
+  // Último vector de dirección horizontal normalizado válido (fallback por defecto: (0, -1))
+  private lastValidDirX = 0;
+  private lastValidDirZ = -1;
 
   // Contadores de caminata
   private stepsCount = 0;
@@ -197,9 +215,92 @@ export class PdrTracker {
   }
 
   /**
-   * Avanza la interpolación suave (200 ms) hasta el instante `nowMs`.
+   * Resuelve y normaliza una dirección horizontal `(dirX, dirZ)` desde un vector
+   * `{ dirX, dirZ }`, `{ x, z }` o un ángulo `relativeHeadingRad`.
+   * Si el valor es `NaN`, `null`, `undefined` o de norma `< 1e-4`, conserva el último rumbo
+   * válido o usa `(0, -1)` por defecto — nunca devuelve `NaN` ni descarta el paso.
+   */
+  private resolveDirectionXZ(heading?: PdrHeadingInput): PdrDirectionXZ {
+    if (typeof heading === 'number') {
+      if (Number.isFinite(heading)) {
+        const dx = Math.cos(heading);
+        const dz = Math.sin(heading);
+        const norm = Math.hypot(dx, dz);
+        if (Number.isFinite(norm) && norm >= MIN_DIR_NORM) {
+          this.lastValidDirX = dx / norm;
+          this.lastValidDirZ = dz / norm;
+          return { dirX: this.lastValidDirX, dirZ: this.lastValidDirZ };
+        }
+      }
+      return { dirX: this.lastValidDirX, dirZ: this.lastValidDirZ };
+    }
+
+    if (heading !== null && heading !== undefined && typeof heading === 'object') {
+      const rawX = 'dirX' in heading ? heading.dirX : heading.x;
+      const rawZ = 'dirZ' in heading ? heading.dirZ : heading.z;
+      if (Number.isFinite(rawX) && Number.isFinite(rawZ)) {
+        const norm = Math.hypot(rawX, rawZ);
+        if (Number.isFinite(norm) && norm >= MIN_DIR_NORM) {
+          this.lastValidDirX = rawX / norm;
+          this.lastValidDirZ = rawZ / norm;
+          return { dirX: this.lastValidDirX, dirZ: this.lastValidDirZ };
+        }
+      }
+      return { dirX: this.lastValidDirX, dirZ: this.lastValidDirZ };
+    }
+
+    return { dirX: this.lastValidDirX, dirZ: this.lastValidDirZ };
+  }
+
+  /**
+   * Aplica un desplazamiento horizontal garantizado sobre `(targetX, targetZ)` e inicia
+   * la interpolación suave desde la posición actual.
+   */
+  private commitStepDisplacement(
+    distanceMeters: number,
+    heading: PdrHeadingInput,
+    nowMs: number,
+    countAsStep: boolean,
+  ): void {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : this.clock();
+    this.advanceInterpolation(safeNow);
+
+    const { dirX, dirZ } = this.resolveDirectionXZ(heading);
+    const nextTargetX = this.targetX + distanceMeters * dirX;
+    const nextTargetZ = this.targetZ + distanceMeters * dirZ;
+
+    if (!Number.isFinite(nextTargetX) || !Number.isFinite(nextTargetZ)) {
+      return;
+    }
+
+    this.interpStartX = Number.isFinite(this.currentX) ? this.currentX : this.targetX;
+    this.interpStartZ = Number.isFinite(this.currentZ) ? this.currentZ : this.targetZ;
+    this.targetX = nextTargetX;
+    this.targetZ = nextTargetZ;
+    this.interpStartTimeMs = safeNow;
+    this.isInterpolating = this.interpolationMs > 0;
+
+    if (this.interpolationMs <= 0) {
+      this.currentX = this.targetX;
+      this.currentZ = this.targetZ;
+    }
+
+    if (countAsStep) {
+      this.stepsCount += 1;
+    }
+    this.distanceWalkedMeters += Math.abs(distanceMeters);
+  }
+
+  /**
+   * Avanza la interpolación suave (~180 ms) hasta el instante `nowMs`.
    */
   public advanceInterpolation(nowMs = this.clock()): void {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : this.clock();
+    if (!Number.isFinite(this.currentX)) this.currentX = Number.isFinite(this.targetX) ? this.targetX : 0;
+    if (!Number.isFinite(this.currentZ)) this.currentZ = Number.isFinite(this.targetZ) ? this.targetZ : 0;
+    if (!Number.isFinite(this.targetX)) this.targetX = this.currentX;
+    if (!Number.isFinite(this.targetZ)) this.targetZ = this.currentZ;
+
     if (!this.isInterpolating) return;
     if (this.interpolationMs <= 0) {
       this.currentX = this.targetX;
@@ -208,17 +309,29 @@ export class PdrTracker {
       return;
     }
 
-    const elapsed = Math.max(0, nowMs - this.interpStartTimeMs);
+    const elapsed = Math.max(0, safeNow - this.interpStartTimeMs);
     const t = Math.min(1, elapsed / this.interpolationMs);
     const ease = smoothstep(t);
-    this.currentX = this.interpStartX + (this.targetX - this.interpStartX) * ease;
-    this.currentZ = this.interpStartZ + (this.targetZ - this.interpStartZ) * ease;
+    const nextX = this.interpStartX + (this.targetX - this.interpStartX) * ease;
+    const nextZ = this.interpStartZ + (this.targetZ - this.interpStartZ) * ease;
+
+    if (Number.isFinite(nextX) && Number.isFinite(nextZ)) {
+      this.currentX = nextX;
+      this.currentZ = nextZ;
+    }
 
     if (t >= 1) {
       this.currentX = this.targetX;
       this.currentZ = this.targetZ;
       this.isInterpolating = false;
     }
+  }
+
+  /**
+   * Actualiza la interpolación suave en tiempo real y devuelve el estado fresco.
+   */
+  public update(nowMs = this.clock()): PdrState {
+    return this.getState(nowMs);
   }
 
   /**
@@ -249,45 +362,33 @@ export class PdrTracker {
       this.lastDyn = 0;
       this.wasAboveThreshold = false;
       this.lastStepTimeMs = -Infinity;
+      this.lastValidDirX = 0;
+      this.lastValidDirZ = -1;
     }
   }
 
   /**
    * Aplica un desplazamiento manual hacia adelante (por ejemplo botón `+1 Paso`)
-   * con interpolación suave de 200 ms a lo largo de `relativeHeadingRad`.
+   * usando un vector `(dirX, dirZ)` o `relativeHeadingRad` con interpolación suave.
+   * Nunca descarta el paso si el rumbo llega como `NaN`/`null`: usa el último rumbo válido o `(0, -1)`.
    */
   public stepManual(
     deltaForwardMeters: number,
-    relativeHeadingRad: number,
+    heading?: PdrHeadingInput,
     nowMs = this.clock(),
   ): PdrState {
-    if (!Number.isFinite(deltaForwardMeters) || !Number.isFinite(relativeHeadingRad)) {
-      return this.getState(nowMs);
+    const safeNow = Number.isFinite(nowMs) ? nowMs : this.clock();
+    if (!Number.isFinite(deltaForwardMeters) || deltaForwardMeters === 0) {
+      return this.getState(safeNow);
     }
 
-    this.advanceInterpolation(nowMs);
-    this.interpStartX = this.currentX;
-    this.interpStartZ = this.currentZ;
-    this.targetX += deltaForwardMeters * Math.cos(relativeHeadingRad);
-    this.targetZ += deltaForwardMeters * Math.sin(relativeHeadingRad);
-    this.interpStartTimeMs = nowMs;
-    this.isInterpolating = this.interpolationMs > 0;
-
-    if (this.interpolationMs <= 0) {
-      this.currentX = this.targetX;
-      this.currentZ = this.targetZ;
-    }
-
-    if (deltaForwardMeters > 0) {
-      this.stepsCount += 1;
-    }
-    this.distanceWalkedMeters += Math.abs(deltaForwardMeters);
-    return this.getState(nowMs);
+    this.commitStepDisplacement(deltaForwardMeters, heading, safeNow, deltaForwardMeters > 0);
+    return this.getState(safeNow);
   }
 
   /**
    * Procesa una muestra de acelerómetro `(ax, ay, az)` en m/s² en el instante `timestampMs`
-   * usando el rumbo actual relativo al eje `P1 → P2` (`relativeHeadingRad`).
+   * usando el vector horizontal `(dirX, dirZ)` o rumbo relativo `relativeHeadingRad`.
    *
    * Algoritmo:
    * - `mag = Math.hypot(ax, ay, az)`
@@ -300,7 +401,7 @@ export class PdrTracker {
     ay: number,
     az: number,
     timestampMs: number,
-    relativeHeadingRad: number,
+    heading?: PdrHeadingInput,
   ): PdrSampleResult {
     const safeTime = Number.isFinite(timestampMs) ? timestampMs : this.clock();
     this.advanceInterpolation(safeTime);
@@ -335,19 +436,7 @@ export class PdrTracker {
       if (dtSinceLast >= this.refractoryMs) {
         this.lastStepTimeMs = safeTime;
         stepDetected = true;
-        const safeHeading = Number.isFinite(relativeHeadingRad) ? relativeHeadingRad : 0;
-        this.interpStartX = this.currentX;
-        this.interpStartZ = this.currentZ;
-        this.targetX += this.stepLengthMeters * Math.cos(safeHeading);
-        this.targetZ += this.stepLengthMeters * Math.sin(safeHeading);
-        this.interpStartTimeMs = safeTime;
-        this.isInterpolating = this.interpolationMs > 0;
-        if (this.interpolationMs <= 0) {
-          this.currentX = this.targetX;
-          this.currentZ = this.targetZ;
-        }
-        this.stepsCount += 1;
-        this.distanceWalkedMeters += this.stepLengthMeters;
+        this.commitStepDisplacement(this.stepLengthMeters, heading, safeTime, true);
       }
     }
 
@@ -366,7 +455,7 @@ export class PdrTracker {
    */
   public handleDeviceMotionEvent(
     event: Pick<DeviceMotionEvent, 'accelerationIncludingGravity' | 'acceleration'>,
-    relativeHeadingRad: number,
+    heading?: PdrHeadingInput,
     nowMs = this.clock(),
   ): PdrSampleResult {
     const accG = event.accelerationIncludingGravity;
@@ -392,21 +481,21 @@ export class PdrTracker {
     const ax = typeof source.x === 'number' && Number.isFinite(source.x) ? source.x : 0;
     const ay = typeof source.y === 'number' && Number.isFinite(source.y) ? source.y : 0;
     const az = typeof source.z === 'number' && Number.isFinite(source.z) ? source.z : 0;
-    return this.processAccelerationSample(ax, ay, az, nowMs, relativeHeadingRad);
+    return this.processAccelerationSample(ax, ay, az, nowMs, heading);
   }
 
   /**
    * Suscribe un listener `devicemotion` en `window` y devuelve una función de limpieza.
    */
   public attachWindowListener(
-    getRelativeHeadingRad: () => number,
+    getHeading: () => PdrHeadingInput,
     onStep?: (state: PdrState) => void,
   ): () => void {
     if (typeof window === 'undefined') {
       return () => {};
     }
     const listener = (ev: DeviceMotionEvent) => {
-      const heading = getRelativeHeadingRad();
+      const heading = getHeading();
       const res = this.handleDeviceMotionEvent(ev, heading, this.clock());
       if (res.stepDetected) {
         onStep?.(res.state);
